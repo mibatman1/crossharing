@@ -1,4 +1,4 @@
-// Package engine implements the F2 file transfer state machine over QUIC.
+// Package engine implements multi-file, folder, and resumable QUIC transfers.
 package engine
 
 import (
@@ -7,21 +7,27 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/mibatman1/crossharing/core/proto"
+	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 	"github.com/quic-go/quic-go"
 	"github.com/zeebo/blake3"
 )
 
-const chunkBytes = 64 * 1024 // 64 KiB read/write buffer
+const (
+	chunkBytes         = 64 * 1024 // 64 KiB read/write buffer
+	maxConcurrentFiles = 4         // Up to 4 unidirectional file streams at once
+)
 
 // EventSink receives transfer lifecycle events (Observer pattern).
 type EventSink interface {
@@ -40,26 +46,35 @@ type pendingDecision struct {
 	ch chan bool
 }
 
+type localFileEntry struct {
+	info proto.FileInfo
+	path string
+}
+
 // TransferEngine runs the QUIC listener and handles sending/receiving files.
 type TransferEngine struct {
 	cfg      Config
 	identity *transport.Identity
+	store    store.Store
 	sink     EventSink
 	listener *quic.Listener
 	port     int
 
 	mu      sync.Mutex
 	pending map[string]*pendingDecision
+	active  map[string]context.CancelFunc
 	cancel  context.CancelFunc
 }
 
-// NewTransferEngine creates an engine with an Ed25519 identity.
-func NewTransferEngine(cfg Config, id *transport.Identity, sink EventSink) *TransferEngine {
+// NewTransferEngine creates an engine with an Ed25519 identity and optional Store.
+func NewTransferEngine(cfg Config, id *transport.Identity, st store.Store, sink EventSink) *TransferEngine {
 	return &TransferEngine{
 		cfg:      cfg,
 		identity: id,
+		store:    st,
 		sink:     sink,
 		pending:  make(map[string]*pendingDecision),
+		active:   make(map[string]context.CancelFunc),
 	}
 }
 
@@ -106,7 +121,7 @@ func (te *TransferEngine) SetSaveDir(dir string) {
 	te.mu.Unlock()
 }
 
-// Stop closes the QUIC listener and cancels pending transfers.
+// Stop closes the QUIC listener and cancels active transfers.
 func (te *TransferEngine) Stop() {
 	te.mu.Lock()
 	cancel := te.cancel
@@ -121,6 +136,29 @@ func (te *TransferEngine) Stop() {
 	if ln != nil {
 		_ = ln.Close()
 	}
+}
+
+// CancelTransfer aborts an active transfer by ID.
+func (te *TransferEngine) CancelTransfer(transferID string) bool {
+	te.mu.Lock()
+	cancel, ok := te.active[transferID]
+	dec, hasPending := te.pending[transferID]
+	if hasPending {
+		delete(te.pending, transferID)
+	}
+	te.mu.Unlock()
+
+	if hasPending {
+		select {
+		case dec.ch <- false:
+		default:
+		}
+	}
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return hasPending
 }
 
 // RespondTransfer delivers the user's Accept or Decline choice to a waiting offer.
@@ -142,42 +180,81 @@ func (te *TransferEngine) RespondTransfer(transferID string, accept bool) error 
 	return nil
 }
 
-// SendFile connects to a peer over QUIC + mutual TLS 1.3 and sends one file.
+// SendFile sends a single file (kept for convenience).
 func (te *TransferEngine) SendFile(ctx context.Context, ip string, port int, filePath string) (string, error) {
-	info, err := os.Stat(filePath)
+	return te.SendItems(ctx, ip, port, []string{filePath}, "")
+}
+
+// SendItems sends multiple files and/or folders recursively.
+// Pass resumeTransferID to resume an interrupted transfer with the same ID.
+func (te *TransferEngine) SendItems(
+	ctx context.Context,
+	ip string,
+	port int,
+	paths []string,
+	resumeTransferID string,
+) (string, error) {
+	entries, totalSize, err := expandPaths(paths)
 	if err != nil {
-		return "", fmt.Errorf("stat file: %w", err)
+		return "", err
 	}
-	if info.IsDir() {
-		return "", fmt.Errorf("folders are added in F3; please pick a file")
+	if len(entries) == 0 {
+		return "", fmt.Errorf("no files found to send")
 	}
 
-	tidBytes, tidHex := newTransferID()
+	var tidBytes [16]byte
+	var tidHex string
+	if resumeTransferID != "" {
+		raw, err := hex.DecodeString(resumeTransferID)
+		if err != nil || len(raw) != 16 {
+			return "", fmt.Errorf("invalid resume transfer_id")
+		}
+		copy(tidBytes[:], raw)
+		tidHex = resumeTransferID
+	} else {
+		tidBytes, tidHex = newTransferID()
+	}
+
 	addr := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
+	txCtx, cancel := context.WithCancel(ctx)
+	te.registerActive(tidHex, cancel)
 
-	go te.runSendFile(ctx, addr, tidBytes, tidHex, filePath, info.Name(), info.Size())
+	go te.runSendItems(txCtx, cancel, addr, tidBytes, tidHex, entries, totalSize)
 	return tidHex, nil
 }
 
-func (te *TransferEngine) runSendFile(
+func (te *TransferEngine) runSendItems(
 	ctx context.Context,
+	cancel context.CancelFunc,
 	addr string,
 	tidBytes [16]byte,
 	tidHex string,
-	filePath, fileName string,
-	fileSize int64,
+	entries []localFileEntry,
+	totalSize int64,
 ) {
+	defer func() {
+		cancel()
+		te.unregisterActive(tidHex)
+	}()
+
+	displayName := entries[0].info.Name
+	if len(entries) > 1 {
+		displayName = fmt.Sprintf("%s (+%d more)", entries[0].info.Name, len(entries)-1)
+	}
+
 	fail := func(err error) {
+		te.recordHistory(tidHex, "send", addr, "error", totalSize, len(entries), time.Now().Unix())
 		te.emit("transfer_error", map[string]any{
 			"transfer_id": tidHex,
 			"direction":   "send",
-			"file_name":   fileName,
+			"file_name":   displayName,
+			"file_count":  len(entries),
 			"error":       err.Error(),
 		})
 	}
 
-	connCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+	connCtx, connCancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer connCancel()
 
 	conn, err := quic.DialAddr(connCtx, addr, te.identity.ClientTLSConfig(nil), &quic.Config{
 		MaxIdleTimeout:  30 * time.Second,
@@ -199,6 +276,7 @@ func (te *TransferEngine) runSendFile(
 		fail(err)
 		return
 	}
+	sasStr := strings.Join(sas[:], " ")
 
 	ctrl, err := conn.OpenStreamSync(connCtx)
 	if err != nil {
@@ -217,12 +295,8 @@ func (te *TransferEngine) runSendFile(
 		return
 	}
 	env, err := proto.ReadControl(ctrl)
-	if err != nil {
-		fail(err)
-		return
-	}
-	if env.Type != proto.MsgHello {
-		fail(fmt.Errorf("expected HELLO, got %s", env.Type))
+	if err != nil || env.Type != proto.MsgHello {
+		fail(fmt.Errorf("handshake failed: %v", err))
 		return
 	}
 	var peerHello proto.Hello
@@ -231,27 +305,32 @@ func (te *TransferEngine) runSendFile(
 		return
 	}
 
-	// 2. Send OFFER and wait for ACCEPT / DECLINE.
-	const fileID uint32 = 1
+	// 2. Send OFFER with all file metadata and wait for ACCEPT / DECLINE.
+	offerFiles := make([]proto.FileInfo, len(entries))
+	for i, e := range entries {
+		offerFiles[i] = e.info
+	}
 	if err := proto.WriteControl(ctrl, proto.MsgOffer, proto.Offer{
 		TransferID: tidHex,
 		Kind:       "files",
-		Files:      []proto.FileInfo{{FileID: fileID, Name: fileName, Size: fileSize}},
-		TotalSize:  fileSize,
+		Files:      offerFiles,
+		TotalSize:  totalSize,
 	}); err != nil {
 		fail(err)
 		return
 	}
 
+	te.recordHistory(tidHex, "send", peerHello.DeviceName, "waiting", totalSize, len(entries), 0)
 	te.emit("transfer_progress", map[string]any{
 		"transfer_id": tidHex,
 		"direction":   "send",
 		"peer_name":   peerHello.DeviceName,
-		"file_name":   fileName,
+		"file_name":   displayName,
+		"file_count":  len(entries),
 		"bytes_done":  0,
-		"total_bytes": fileSize,
+		"total_bytes": totalSize,
 		"status":      "waiting_accept",
-		"sas":         strings.Join(sas[:], " "),
+		"sas":         sasStr,
 	})
 
 	respEnv, err := proto.ReadControl(ctrl)
@@ -267,108 +346,221 @@ func (te *TransferEngine) runSendFile(
 		fail(fmt.Errorf("expected ACCEPT, got %s", respEnv.Type))
 		return
 	}
-
-	// 3. Stream file over a unidirectional QUIC stream while computing BLAKE3.
-	f, err := os.Open(filePath)
-	if err != nil {
-		fail(err)
-		return
-	}
-	defer f.Close()
-
-	dataStream, err := conn.OpenUniStreamSync(connCtx)
-	if err != nil {
-		fail(err)
-		return
-	}
-	if err := proto.WriteFileHeader(dataStream, tidBytes, fileID, 0); err != nil {
+	var accept proto.Accept
+	if err := cbor.Unmarshal(respEnv.Payload, &accept); err != nil {
 		fail(err)
 		return
 	}
 
-	hasher := blake3.New()
-	buf := make([]byte, chunkBytes)
-	var sent int64
-	lastEmit := time.Now()
+	// Calculate bytes already acknowledged on the receiver from previous attempts.
+	var totalDone atomic.Int64
+	startBlocks := make(map[uint32]uint32, len(entries))
+	for _, entry := range entries {
+		if rawBm, ok := accept.Resume[entry.info.FileID]; ok && len(rawBm) > 0 {
+			bm := store.BitmapFromBytes(rawBm)
+			numBlocks := numBlocksForSize(entry.info.Size, entry.info.BlockSize)
+			sb := uint32(bm.FirstMissing(numBlocks))
+			startBlocks[entry.info.FileID] = sb
+			totalDone.Add(bm.ContiguousPrefixBytes(entry.info.BlockSize, entry.info.Size))
+		}
+	}
 
-	for {
-		n, readErr := f.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, err := dataStream.Write(chunk); err != nil {
+	// Listen for FILE_OK / FILE_FAIL / CANCEL on the control stream while sending.
+	var ctrlMu sync.Mutex
+	fileOKCount := 0
+	ctrlDone := make(chan error, 1)
+	go func() {
+		for {
+			m, err := proto.ReadControl(ctrl)
+			if err != nil {
+				ctrlDone <- err
+				return
+			}
+			switch m.Type {
+			case proto.MsgFileOK:
+				fileOKCount++
+				if fileOKCount >= len(entries) {
+					ctrlDone <- nil
+					return
+				}
+			case proto.MsgFileFail:
+				var res proto.FileResult
+				_ = cbor.Unmarshal(m.Payload, &res)
+				ctrlDone <- fmt.Errorf("receiver rejected file %d: %s", res.FileID, res.Reason)
+				return
+			case proto.MsgCancel:
+				ctrlDone <- fmt.Errorf("transfer cancelled by %s", peerHello.DeviceName)
+				return
+			}
+		}
+	}()
+
+	// 3. Stream up to maxConcurrentFiles files concurrently.
+	sem := make(chan struct{}, maxConcurrentFiles)
+	var wg sync.WaitGroup
+	var firstErr error
+	var errMu sync.Mutex
+	var lastEmitUnix atomic.Int64
+
+	for _, entry := range entries {
+		startBlock := startBlocks[entry.info.FileID]
+		numBlocks := numBlocksForSize(entry.info.Size, entry.info.BlockSize)
+
+		// If all blocks were already received in a previous attempt, just send FILE_DONE.
+		if int(startBlock) >= numBlocks && entry.info.Size > 0 {
+			digest, err := hashWholeFile(entry.path)
+			if err != nil {
 				fail(err)
 				return
 			}
-			_, _ = hasher.Write(chunk)
-			sent += int64(n)
-
-			if time.Since(lastEmit) >= 120*time.Millisecond || sent == fileSize {
-				te.emit("transfer_progress", map[string]any{
-					"transfer_id": tidHex,
-					"direction":   "send",
-					"peer_name":   peerHello.DeviceName,
-					"file_name":   fileName,
-					"bytes_done":  sent,
-					"total_bytes": fileSize,
-					"status":      "sending",
-					"sas":         strings.Join(sas[:], " "),
-				})
-				lastEmit = time.Now()
+			ctrlMu.Lock()
+			err = proto.WriteControl(ctrl, proto.MsgFileDone, proto.FileDone{
+				FileID: entry.info.FileID,
+				Blake3: digest,
+			})
+			ctrlMu.Unlock()
+			if err != nil {
+				fail(err)
+				return
 			}
+			continue
+		}
+
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(e localFileEntry, sb uint32) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			digest, err := te.sendOneFileStream(connCtx, conn, tidBytes, e, sb, func(delta int64) {
+				done := totalDone.Add(delta)
+				now := time.Now().UnixMilli()
+				prev := lastEmitUnix.Load()
+				if now-prev >= 120 || done >= totalSize {
+					if lastEmitUnix.CompareAndSwap(prev, now) {
+						te.emit("transfer_progress", map[string]any{
+							"transfer_id": tidHex,
+							"direction":   "send",
+							"peer_name":   peerHello.DeviceName,
+							"file_name":   displayName,
+							"file_count":  len(entries),
+							"bytes_done":  done,
+							"total_bytes": totalSize,
+							"status":      "sending",
+							"sas":         sasStr,
+						})
+					}
+				}
+			})
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+
+			ctrlMu.Lock()
+			err = proto.WriteControl(ctrl, proto.MsgFileDone, proto.FileDone{
+				FileID: e.info.FileID,
+				Blake3: digest,
+			})
+			ctrlMu.Unlock()
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}(entry, startBlock)
+	}
+
+	wg.Wait()
+	if firstErr != nil {
+		fail(firstErr)
+		return
+	}
+
+	if err := <-ctrlDone; err != nil {
+		fail(err)
+		return
+	}
+
+	te.recordHistory(tidHex, "send", peerHello.DeviceName, "complete", totalSize, len(entries), time.Now().Unix())
+	te.emit("transfer_complete", map[string]any{
+		"transfer_id": tidHex,
+		"direction":   "send",
+		"peer_name":   peerHello.DeviceName,
+		"file_name":   displayName,
+		"file_count":  len(entries),
+		"total_bytes": totalSize,
+	})
+}
+
+func (te *TransferEngine) sendOneFileStream(
+	ctx context.Context,
+	conn *quic.Conn,
+	tidBytes [16]byte,
+	entry localFileEntry,
+	startBlock uint32,
+	onBytes func(delta int64),
+) (string, error) {
+	f, err := os.Open(entry.path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	// Compute the whole-file BLAKE3 (needed even on resume).
+	hasher := blake3.New()
+	offset := int64(startBlock) * int64(entry.info.BlockSize)
+	if offset > 0 {
+		if _, err := io.CopyN(hasher, f, offset); err != nil {
+			return "", err
+		}
+	}
+
+	stream, err := conn.OpenUniStreamSync(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := proto.WriteFileHeader(stream, tidBytes, entry.info.FileID, startBlock); err != nil {
+		return "", err
+	}
+
+	buf := make([]byte, chunkBytes)
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if _, err := stream.Write(chunk); err != nil {
+				return "", err
+			}
+			_, _ = hasher.Write(chunk)
+			onBytes(int64(n))
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			fail(readErr)
-			return
+			return "", readErr
 		}
 	}
-	if err := dataStream.Close(); err != nil {
-		fail(err)
-		return
+	if err := stream.Close(); err != nil {
+		return "", err
 	}
-
-	// 4. Send FILE_DONE with BLAKE3 digest and wait for receiver's FILE_OK.
-	digest := hex.EncodeToString(hasher.Sum(nil))
-	if err := proto.WriteControl(ctrl, proto.MsgFileDone, proto.FileDone{
-		FileID: fileID,
-		Blake3: digest,
-	}); err != nil {
-		fail(err)
-		return
-	}
-
-	ackEnv, err := proto.ReadControl(ctrl)
-	if err != nil {
-		fail(err)
-		return
-	}
-	if ackEnv.Type == proto.MsgFileFail {
-		var res proto.FileResult
-		_ = cbor.Unmarshal(ackEnv.Payload, &res)
-		fail(fmt.Errorf("receiver rejected file: %s", res.Reason))
-		return
-	}
-	if ackEnv.Type != proto.MsgFileOK {
-		fail(fmt.Errorf("expected FILE_OK, got %s", ackEnv.Type))
-		return
-	}
-
-	te.emit("transfer_complete", map[string]any{
-		"transfer_id": tidHex,
-		"direction":   "send",
-		"peer_name":   peerHello.DeviceName,
-		"file_name":   fileName,
-		"total_bytes": fileSize,
-		"blake3":      digest,
-	})
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Conn) {
+func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.Conn) {
 	defer conn.CloseWithError(0, "done")
 
-	ctrl, err := conn.AcceptStream(ctx)
+	ctrl, err := conn.AcceptStream(parent)
 	if err != nil {
 		return
 	}
@@ -381,8 +573,9 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 	if err != nil {
 		return
 	}
+	sasStr := strings.Join(sas[:], " ")
 
-	// 1. Read sender HELLO and reply with our HELLO.
+	// 1. Exchange HELLO.
 	env, err := proto.ReadControl(ctrl)
 	if err != nil || env.Type != proto.MsgHello {
 		return
@@ -409,20 +602,32 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 	if err := cbor.Unmarshal(offerEnv.Payload, &offer); err != nil || len(offer.Files) == 0 {
 		return
 	}
-	fileInfo := offer.Files[0]
-	safeName := proto.SanitizeFilename(fileInfo.Name)
+
+	displayName := proto.SanitizeFilename(offer.Files[0].Name)
+	if len(offer.Files) > 1 {
+		displayName = fmt.Sprintf("%s (+%d more)", displayName, len(offer.Files)-1)
+	}
+
+	txCtx, cancel := context.WithCancel(parent)
+	te.registerActive(offer.TransferID, cancel)
+	defer func() {
+		cancel()
+		te.unregisterActive(offer.TransferID)
+	}()
 
 	fail := func(err error) {
+		te.recordHistory(offer.TransferID, "receive", peerHello.DeviceName, "error", offer.TotalSize, len(offer.Files), time.Now().Unix())
 		te.emit("transfer_error", map[string]any{
 			"transfer_id": offer.TransferID,
 			"direction":   "receive",
 			"peer_name":   peerHello.DeviceName,
-			"file_name":   safeName,
+			"file_name":   displayName,
+			"file_count":  len(offer.Files),
 			"error":       err.Error(),
 		})
 	}
 
-	// 3. Ask the UI whether the user accepts this incoming file.
+	// 3. Ask the UI to Accept or Decline.
 	dec := &pendingDecision{ch: make(chan bool, 1)}
 	te.mu.Lock()
 	te.pending[offer.TransferID] = dec
@@ -433,9 +638,10 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 		"peer_name":   peerHello.DeviceName,
 		"peer_type":   peerHello.DeviceType,
 		"peer_fp":     peerFP,
-		"file_name":   safeName,
-		"file_size":   fileInfo.Size,
-		"sas":         strings.Join(sas[:], " "),
+		"file_name":   displayName,
+		"file_count":  len(offer.Files),
+		"file_size":   offer.TotalSize,
+		"sas":         sasStr,
 	})
 
 	var accepted bool
@@ -446,7 +652,7 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 		delete(te.pending, offer.TransferID)
 		te.mu.Unlock()
 		accepted = false
-	case <-ctx.Done():
+	case <-txCtx.Done():
 		return
 	}
 
@@ -455,26 +661,6 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 			TransferID: offer.TransferID,
 			Reason:     "user",
 		})
-		return
-	}
-
-	if err := proto.WriteControl(ctrl, proto.MsgAccept, proto.Accept{
-		TransferID: offer.TransferID,
-		FileIDs:    []uint32{fileInfo.FileID},
-	}); err != nil {
-		fail(err)
-		return
-	}
-
-	// 4. Accept the unidirectional file stream and write to a temp file first.
-	dataStream, err := conn.AcceptUniStream(ctx)
-	if err != nil {
-		fail(err)
-		return
-	}
-	ver, _, _, _, err := proto.ReadFileHeader(dataStream)
-	if err != nil || ver != 1 {
-		fail(fmt.Errorf("invalid file stream header: %v", err))
 		return
 	}
 
@@ -489,97 +675,329 @@ func (te *TransferEngine) handleIncomingConn(ctx context.Context, conn *quic.Con
 		return
 	}
 
-	partPath := filepath.Join(saveDir, fmt.Sprintf(".%s.%s.part", safeName, offer.TransferID[:8]))
-	outFile, err := os.Create(partPath)
-	if err != nil {
+	// Build file map and check SQLite for any partial blocks we can resume from.
+	fileByID := make(map[uint32]proto.FileInfo, len(offer.Files))
+	fileIDs := make([]uint32, 0, len(offer.Files))
+	resumeMap := make(map[uint32][]byte)
+	bitmaps := make(map[uint32]*store.Bitmap, len(offer.Files))
+	var totalDone atomic.Int64
+
+	for _, f := range offer.Files {
+		if f.BlockSize == 0 {
+			f.BlockSize = proto.DefaultBlockSize
+		}
+		fileByID[f.FileID] = f
+		fileIDs = append(fileIDs, f.FileID)
+
+		numBlocks := numBlocksForSize(f.Size, f.BlockSize)
+		bm := store.NewBitmap(numBlocks)
+		if te.store != nil {
+			if rec, err := te.store.GetPartial(offer.TransferID, f.FileID); err == nil && rec != nil {
+				if rec.TotalBytes == f.Size && rec.FirstBlockHash == f.FirstBlockHash {
+					if _, statErr := os.Stat(rec.PartPath); statErr == nil {
+						bm = store.BitmapFromBytes(rec.Bitmap)
+						resumeMap[f.FileID] = bm.Bytes()
+						totalDone.Add(bm.ContiguousPrefixBytes(f.BlockSize, f.Size))
+					}
+				}
+			}
+		}
+		bitmaps[f.FileID] = bm
+	}
+
+	if err := proto.WriteControl(ctrl, proto.MsgAccept, proto.Accept{
+		TransferID: offer.TransferID,
+		FileIDs:    fileIDs,
+		Resume:     resumeMap,
+	}); err != nil {
 		fail(err)
 		return
 	}
-	defer func() {
-		_ = outFile.Close()
-		_ = os.Remove(partPath) // No-op once renamed on success.
-	}()
 
-	hasher := blake3.New()
-	buf := make([]byte, chunkBytes)
-	var received int64
-	lastEmit := time.Now()
+	te.recordHistory(offer.TransferID, "receive", peerHello.DeviceName, "receiving", offer.TotalSize, len(offer.Files), 0)
 
-	for {
-		n, readErr := dataStream.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, err := outFile.Write(chunk); err != nil {
-				fail(err)
+	// Collect FILE_DONE hashes from the control stream.
+	doneHashes := make(map[uint32]string)
+	doneCh := make(chan proto.FileDone, len(offer.Files))
+	ctrlErrCh := make(chan error, 1)
+	go func() {
+		for {
+			m, err := proto.ReadControl(ctrl)
+			if err != nil {
+				ctrlErrCh <- err
 				return
 			}
-			_, _ = hasher.Write(chunk)
-			received += int64(n)
+			switch m.Type {
+			case proto.MsgFileDone:
+				var fd proto.FileDone
+				if err := cbor.Unmarshal(m.Payload, &fd); err == nil {
+					doneCh <- fd
+				}
+			case proto.MsgCancel:
+				ctrlErrCh <- fmt.Errorf("transfer cancelled")
+				return
+			}
+		}
+	}()
 
-			if time.Since(lastEmit) >= 120*time.Millisecond || received == fileInfo.Size {
-				te.emit("transfer_progress", map[string]any{
-					"transfer_id": offer.TransferID,
-					"direction":   "receive",
-					"peer_name":   peerHello.DeviceName,
-					"file_name":   safeName,
-					"bytes_done":  received,
-					"total_bytes": fileInfo.Size,
-					"status":      "receiving",
-					"sas":         strings.Join(sas[:], " "),
-				})
-				lastEmit = time.Now()
+	// Accept unidirectional file streams for any files not yet finished.
+	streamsNeeded := 0
+	for _, f := range offer.Files {
+		numBlocks := numBlocksForSize(f.Size, f.BlockSize)
+		if f.Size == 0 || bitmaps[f.FileID].FirstMissing(numBlocks) < numBlocks {
+			streamsNeeded++
+		}
+	}
+
+	var ctrlMu sync.Mutex
+	var lastEmitUnix atomic.Int64
+	var streamWg sync.WaitGroup
+	var streamErr error
+	var streamErrMu sync.Mutex
+
+	for i := 0; i < streamsNeeded; i++ {
+		stream, err := conn.AcceptUniStream(txCtx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		streamWg.Add(1)
+		go func(s *quic.ReceiveStream) {
+			defer streamWg.Done()
+			if err := te.receiveOneFileStream(
+				txCtx, s, offer.TransferID, saveDir, fileByID, bitmaps,
+				&ctrlMu, ctrl, func(delta int64) {
+					done := totalDone.Add(delta)
+					now := time.Now().UnixMilli()
+					prev := lastEmitUnix.Load()
+					if now-prev >= 120 || done >= offer.TotalSize {
+						if lastEmitUnix.CompareAndSwap(prev, now) {
+							te.emit("transfer_progress", map[string]any{
+								"transfer_id": offer.TransferID,
+								"direction":   "receive",
+								"peer_name":   peerHello.DeviceName,
+								"file_name":   displayName,
+								"file_count":  len(offer.Files),
+								"bytes_done":  done,
+								"total_bytes": offer.TotalSize,
+								"status":      "receiving",
+								"sas":         sasStr,
+							})
+						}
+					}
+				},
+			); err != nil {
+				streamErrMu.Lock()
+				if streamErr == nil {
+					streamErr = err
+				}
+				streamErrMu.Unlock()
+			}
+		}(stream)
+	}
+
+	streamWg.Wait()
+	if streamErr != nil {
+		fail(streamErr)
+		return
+	}
+
+	// Wait for all FILE_DONE messages, verify each file's whole-file BLAKE3, and finalize.
+	for len(doneHashes) < len(offer.Files) {
+		select {
+		case fd := <-doneCh:
+			doneHashes[fd.FileID] = fd.Blake3
+		case err := <-ctrlErrCh:
+			fail(err)
+			return
+		case <-txCtx.Done():
+			fail(txCtx.Err())
+			return
+		}
+	}
+
+	var lastSavedPath string
+	for _, f := range offer.Files {
+		partPath := partialFilePath(saveDir, offer.TransferID, f.FileID)
+		actual, err := hashWholeFile(partPath)
+		if err != nil {
+			fail(err)
+			return
+		}
+		expected := doneHashes[f.FileID]
+		if actual != expected {
+			ctrlMu.Lock()
+			_ = proto.WriteControl(ctrl, proto.MsgFileFail, proto.FileResult{
+				FileID: f.FileID,
+				Reason: "blake3 mismatch",
+			})
+			ctrlMu.Unlock()
+			fail(fmt.Errorf("hash mismatch for %s", f.Name))
+			return
+		}
+
+		rel := f.RelativePath
+		if rel == "" {
+			rel = f.Name
+		}
+		safeRel := proto.SanitizeRelativePath(rel)
+		finalPath := uniquePath(saveDir, safeRel)
+		if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
+			fail(err)
+			return
+		}
+		if err := os.Rename(partPath, finalPath); err != nil {
+			fail(err)
+			return
+		}
+		lastSavedPath = finalPath
+		if te.store != nil {
+			_ = te.store.DeletePartial(offer.TransferID, f.FileID)
+		}
+
+		ctrlMu.Lock()
+		_ = proto.WriteControl(ctrl, proto.MsgFileOK, proto.FileResult{FileID: f.FileID})
+		ctrlMu.Unlock()
+	}
+
+	te.recordHistory(offer.TransferID, "receive", peerHello.DeviceName, "complete", offer.TotalSize, len(offer.Files), time.Now().Unix())
+	te.emit("transfer_complete", map[string]any{
+		"transfer_id": offer.TransferID,
+		"direction":   "receive",
+		"peer_name":   peerHello.DeviceName,
+		"file_name":   displayName,
+		"file_count":  len(offer.Files),
+		"saved_path":  lastSavedPath,
+		"total_bytes": offer.TotalSize,
+	})
+
+	// Flush control stream and let the sender close the connection once it
+	// finishes reading every FILE_OK, avoiding a premature CONNECTION_CLOSE.
+	_ = ctrl.Close()
+	select {
+	case <-ctrlErrCh:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func (te *TransferEngine) receiveOneFileStream(
+	ctx context.Context,
+	stream *quic.ReceiveStream,
+	transferID string,
+	saveDir string,
+	fileByID map[uint32]proto.FileInfo,
+	bitmaps map[uint32]*store.Bitmap,
+	ctrlMu *sync.Mutex,
+	ctrl *quic.Stream,
+	onBytes func(delta int64),
+) error {
+	ver, _, fileID, startBlock, err := proto.ReadFileHeader(stream)
+	if err != nil || ver != 1 {
+		return fmt.Errorf("invalid file header: %v", err)
+	}
+	fInfo, ok := fileByID[fileID]
+	if !ok {
+		return fmt.Errorf("unknown file ID %d", fileID)
+	}
+	bm := bitmaps[fileID]
+	blockSize := int64(fInfo.BlockSize)
+	if blockSize <= 0 {
+		blockSize = int64(proto.DefaultBlockSize)
+	}
+
+	partPath := partialFilePath(saveDir, transferID, fileID)
+	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer outFile.Close()
+
+	offset := int64(startBlock) * blockSize
+	if _, err := outFile.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+
+	buf := make([]byte, chunkBytes)
+	currentBlock := startBlock
+	var bytesInBlock int64
+
+	persistBlock := func(blkIdx uint32) {
+		bm.SetBlock(int(blkIdx))
+		if te.store != nil {
+			_ = te.store.SavePartial(store.PartialRecord{
+				TransferID:     transferID,
+				FileID:         fileID,
+				PartPath:       partPath,
+				BlockSize:      uint32(blockSize),
+				TotalBytes:     fInfo.Size,
+				FirstBlockHash: fInfo.FirstBlockHash,
+				Bitmap:         bm.Bytes(),
+			})
+		}
+		ctrlMu.Lock()
+		_ = proto.WriteControl(ctrl, proto.MsgBlockAck, proto.BlockAck{
+			FileID:     fileID,
+			BlockIndex: blkIdx,
+		})
+		ctrlMu.Unlock()
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n, readErr := stream.Read(buf)
+		if n > 0 {
+			if _, err := outFile.Write(buf[:n]); err != nil {
+				return err
+			}
+			onBytes(int64(n))
+			bytesInBlock += int64(n)
+			for bytesInBlock >= blockSize {
+				persistBlock(currentBlock)
+				currentBlock++
+				bytesInBlock -= blockSize
 			}
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			fail(readErr)
-			return
+			return readErr
 		}
 	}
-	if err := outFile.Close(); err != nil {
-		fail(err)
-		return
-	}
 
-	// 5. Verify BLAKE3 digest from FILE_DONE before moving the file into place.
-	doneEnv, err := proto.ReadControl(ctrl)
-	if err != nil || doneEnv.Type != proto.MsgFileDone {
-		fail(fmt.Errorf("expected FILE_DONE: %v", err))
-		return
+	if bytesInBlock > 0 || fInfo.Size == 0 {
+		persistBlock(currentBlock)
 	}
-	var done proto.FileDone
-	if err := cbor.Unmarshal(doneEnv.Payload, &done); err != nil {
-		fail(err)
-		return
-	}
+	return outFile.Sync()
+}
 
-	actualDigest := hex.EncodeToString(hasher.Sum(nil))
-	if actualDigest != done.Blake3 {
-		_ = proto.WriteControl(ctrl, proto.MsgFileFail, proto.FileResult{
-			FileID: fileInfo.FileID,
-			Reason: "blake3 mismatch",
-		})
-		fail(fmt.Errorf("hash mismatch: got %s want %s", actualDigest, done.Blake3))
+func (te *TransferEngine) registerActive(id string, cancel context.CancelFunc) {
+	te.mu.Lock()
+	te.active[id] = cancel
+	te.mu.Unlock()
+}
+
+func (te *TransferEngine) unregisterActive(id string) {
+	te.mu.Lock()
+	delete(te.active, id)
+	te.mu.Unlock()
+}
+
+func (te *TransferEngine) recordHistory(tid, dir, peer, status string, total int64, count int, finished int64) {
+	if te.store == nil {
 		return
 	}
-
-	finalPath := uniquePath(saveDir, safeName)
-	if err := os.Rename(partPath, finalPath); err != nil {
-		fail(err)
-		return
-	}
-
-	_ = proto.WriteControl(ctrl, proto.MsgFileOK, proto.FileResult{FileID: fileInfo.FileID})
-	te.emit("transfer_complete", map[string]any{
-		"transfer_id": offer.TransferID,
-		"direction":   "receive",
-		"peer_name":   peerHello.DeviceName,
-		"file_name":   filepath.Base(finalPath),
-		"saved_path":  finalPath,
-		"total_bytes": received,
-		"blake3":      actualDigest,
+	_ = te.store.UpsertTransfer(store.TransferRecord{
+		TransferID: tid,
+		Direction:  dir,
+		PeerName:   peer,
+		Status:     status,
+		TotalBytes: total,
+		FileCount:  count,
+		StartedAt:  time.Now().Unix(),
+		FinishedAt: finished,
 	})
 }
 
@@ -589,24 +1007,142 @@ func (te *TransferEngine) emit(eventType string, payload any) {
 	}
 }
 
+// expandPaths turns a mix of file paths and directory paths into a flat list
+// with preserved relative paths and first-block BLAKE3 hashes.
+func expandPaths(paths []string) ([]localFileEntry, int64, error) {
+	var out []localFileEntry
+	var total int64
+	var nextID uint32 = 1
+
+	for _, raw := range paths {
+		info, err := os.Stat(raw)
+		if err != nil {
+			return nil, 0, fmt.Errorf("stat %s: %w", raw, err)
+		}
+		if !info.IsDir() {
+			fbh, err := hashFirstBlock(raw, int64(proto.DefaultBlockSize))
+			if err != nil {
+				return nil, 0, err
+			}
+			out = append(out, localFileEntry{
+				path: raw,
+				info: proto.FileInfo{
+					FileID:         nextID,
+					Name:           info.Name(),
+					RelativePath:   info.Name(),
+					Size:           info.Size(),
+					BlockSize:      proto.DefaultBlockSize,
+					FirstBlockHash: fbh,
+				},
+			})
+			total += info.Size()
+			nextID++
+			continue
+		}
+
+		parent := filepath.Dir(raw)
+		err = filepath.WalkDir(raw, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil || !fi.Mode().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(parent, p)
+			if err != nil {
+				rel = d.Name()
+			}
+			fbh, err := hashFirstBlock(p, int64(proto.DefaultBlockSize))
+			if err != nil {
+				return err
+			}
+			out = append(out, localFileEntry{
+				path: p,
+				info: proto.FileInfo{
+					FileID:         nextID,
+					Name:           d.Name(),
+					RelativePath:   filepath.ToSlash(rel),
+					Size:           fi.Size(),
+					BlockSize:      proto.DefaultBlockSize,
+					FirstBlockHash: fbh,
+				},
+			})
+			total += fi.Size()
+			nextID++
+			return nil
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
+}
+
+func hashFirstBlock(path string, blockSize int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := blake3.New()
+	if _, err := io.CopyN(h, f, blockSize); err != nil && err != io.EOF {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hashWholeFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := blake3.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func numBlocksForSize(size int64, blockSize uint32) int {
+	if size <= 0 || blockSize == 0 {
+		return 1
+	}
+	return int((size + int64(blockSize) - 1) / int64(blockSize))
+}
+
+func partialFilePath(saveDir, transferID string, fileID uint32) string {
+	prefix := transferID
+	if len(prefix) > 8 {
+		prefix = prefix[:8]
+	}
+	return filepath.Join(saveDir, fmt.Sprintf(".%s_%d.crosharing-partial", prefix, fileID))
+}
+
 func newTransferID() ([16]byte, string) {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return b, hex.EncodeToString(b[:])
 }
 
-func uniquePath(dir, name string) string {
-	candidate := filepath.Join(dir, name)
+func uniquePath(dir, relPath string) string {
+	candidate := filepath.Join(dir, relPath)
 	if _, err := os.Stat(candidate); os.IsNotExist(err) {
 		return candidate
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
+	subDir := filepath.Dir(candidate)
+	base := filepath.Base(candidate)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
 	for i := 1; i < 1000; i++ {
-		p := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		p := filepath.Join(subDir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
 		if _, err := os.Stat(p); os.IsNotExist(err) {
 			return p
 		}
 	}
-	return filepath.Join(dir, fmt.Sprintf("%d-%s", time.Now().Unix(), name))
+	return filepath.Join(subDir, fmt.Sprintf("%d-%s", time.Now().Unix(), base))
 }

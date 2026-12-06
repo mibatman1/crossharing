@@ -7,17 +7,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/mibatman1/crossharing/core/discovery"
 	"github.com/mibatman1/crossharing/core/engine"
 	"github.com/mibatman1/crossharing/core/netif"
+	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.3.0-f2"
+const Version = "0.4.0-f3"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -65,6 +68,7 @@ type Engine struct {
 	visibility Visibility
 	emitFn     func(Event)
 	identity   *transport.Identity
+	store      store.Store
 	transfer   *engine.TransferEngine
 	multicast  *discovery.MulticastService
 	addrLister netif.AddressLister
@@ -139,6 +143,10 @@ func (e *Engine) Init(configJSON string) error {
 		e.transfer.Stop()
 		e.transfer = nil
 	}
+	if e.store != nil {
+		_ = e.store.Close()
+		e.store = nil
+	}
 	if e.identity == nil {
 		id, err := transport.NewIdentity()
 		if err != nil {
@@ -150,21 +158,33 @@ func (e *Engine) Init(configJSON string) error {
 	id := e.identity
 	e.mu.Unlock()
 
+	dbPath := ":memory:"
+	if cfg.DataDir != "" {
+		dbPath = filepath.Join(cfg.DataDir, "crosharing.db")
+	}
+	st, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	_ = st.PruneExpiredPartials(7 * 24 * time.Hour)
+
 	te := engine.NewTransferEngine(engine.Config{
 		DeviceID:   cfg.DeviceID,
 		DeviceName: cfg.DeviceName,
 		DeviceType: cfg.DeviceType,
 		SaveDir:    cfg.SaveDir,
-	}, id, e)
+	}, id, st, e)
 
 	actualPort, err := te.Start(context.Background(), cfg.ListenPort)
 	if err != nil {
+		_ = st.Close()
 		return fmt.Errorf("start transfer listener: %w", err)
 	}
 	cfg.ListenPort = actualPort
 
 	e.mu.Lock()
 	e.config = cfg
+	e.store = st
 	e.transfer = te
 	e.inited = true
 	e.mu.Unlock()
@@ -192,6 +212,10 @@ func (e *Engine) Shutdown() {
 	if e.transfer != nil {
 		e.transfer.Stop()
 		e.transfer = nil
+	}
+	if e.store != nil {
+		_ = e.store.Close()
+		e.store = nil
 	}
 	e.inited = false
 	e.mu.Unlock()
@@ -350,6 +374,35 @@ func (e *Engine) Call(requestJSON string) string {
 			return marshalResp(Response{OK: false, Error: err.Error()})
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"transfer_id": tid}})
+	case "send_items":
+		var p struct {
+			IP         string   `json:"ip"`
+			Port       int      `json:"port"`
+			Paths      []string `json:"paths"`
+			TransferID string   `json:"transfer_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid send_items params"})
+		}
+		if te == nil {
+			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
+		}
+		tid, err := te.SendItems(context.Background(), p.IP, p.Port, p.Paths, p.TransferID)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"transfer_id": tid}})
+	case "cancel_transfer":
+		var p struct {
+			TransferID string `json:"transfer_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid cancel_transfer params"})
+		}
+		if te == nil {
+			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"cancelled": te.CancelTransfer(p.TransferID)}})
 	case "respond_transfer":
 		var p struct {
 			TransferID string `json:"transfer_id"`

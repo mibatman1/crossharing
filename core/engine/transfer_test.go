@@ -10,21 +10,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mibatman1/crossharing/core/proto"
+	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 )
 
 type testSink struct {
 	mu       sync.Mutex
 	incoming chan map[string]any
+	progress chan map[string]any
 	done     chan map[string]any
 	errCh    chan map[string]any
 }
 
 func newTestSink() *testSink {
 	return &testSink{
-		incoming: make(chan map[string]any, 4),
-		done:     make(chan map[string]any, 4),
-		errCh:    make(chan map[string]any, 4),
+		incoming: make(chan map[string]any, 8),
+		progress: make(chan map[string]any, 64),
+		done:     make(chan map[string]any, 8),
+		errCh:    make(chan map[string]any, 8),
 	}
 }
 
@@ -33,6 +37,11 @@ func (s *testSink) OnTransferEvent(eventType string, payload any) {
 	switch eventType {
 	case "transfer_incoming":
 		s.incoming <- m
+	case "transfer_progress":
+		select {
+		case s.progress <- m:
+		default:
+		}
 	case "transfer_complete":
 		s.done <- m
 	case "transfer_error":
@@ -41,21 +50,20 @@ func (s *testSink) OnTransferEvent(eventType string, payload any) {
 }
 
 func TestSingleFileTransferE2EE(t *testing.T) {
-	idA, err := transport.NewIdentity()
+	idA, _ := transport.NewIdentity()
+	idB, _ := transport.NewIdentity()
+	stB, err := store.OpenSQLite(":memory:")
 	if err != nil {
-		t.Fatalf("NewIdentity A: %v", err)
+		t.Fatalf("OpenSQLite: %v", err)
 	}
-	idB, err := transport.NewIdentity()
-	if err != nil {
-		t.Fatalf("NewIdentity B: %v", err)
-	}
+	defer stB.Close()
 
 	saveDir := t.TempDir()
 	sinkA := newTestSink()
 	sinkB := newTestSink()
 
-	engA := NewTransferEngine(Config{DeviceID: "a", DeviceName: "Mac A", DeviceType: "laptop"}, idA, sinkA)
-	engB := NewTransferEngine(Config{DeviceID: "b", DeviceName: "iPhone B", DeviceType: "phone", SaveDir: saveDir}, idB, sinkB)
+	engA := NewTransferEngine(Config{DeviceID: "a", DeviceName: "Mac A", DeviceType: "laptop"}, idA, nil, sinkA)
+	engB := NewTransferEngine(Config{DeviceID: "b", DeviceName: "iPhone B", DeviceType: "phone", SaveDir: saveDir}, idB, stB, sinkB)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -71,7 +79,6 @@ func TestSingleFileTransferE2EE(t *testing.T) {
 	}
 	defer engB.Stop()
 
-	// Create a 2 MiB random file to send.
 	srcData := make([]byte, 2*1024*1024)
 	if _, err := rand.Read(srcData); err != nil {
 		t.Fatalf("rand.Read: %v", err)
@@ -86,7 +93,6 @@ func TestSingleFileTransferE2EE(t *testing.T) {
 		t.Fatalf("SendFile: %v", err)
 	}
 
-	// Receiver gets incoming prompt with matching SAS, then accepts.
 	var inc map[string]any
 	select {
 	case inc = <-sinkB.incoming:
@@ -97,6 +103,7 @@ func TestSingleFileTransferE2EE(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for incoming prompt")
 	}
+
 	if inc["transfer_id"] != tid || inc["file_name"] != "sample.bin" {
 		t.Fatalf("unexpected incoming event: %+v", inc)
 	}
@@ -104,7 +111,6 @@ func TestSingleFileTransferE2EE(t *testing.T) {
 		t.Fatalf("RespondTransfer: %v", err)
 	}
 
-	// Wait for both sides to complete without errors.
 	for i := 0; i < 2; i++ {
 		select {
 		case <-sinkA.done:
@@ -124,5 +130,115 @@ func TestSingleFileTransferE2EE(t *testing.T) {
 	}
 	if !bytes.Equal(gotData, srcData) {
 		t.Fatalf("received file bytes do not match source")
+	}
+}
+
+func TestFolderAndResumeTransfer(t *testing.T) {
+	idA, _ := transport.NewIdentity()
+	idB, _ := transport.NewIdentity()
+	stB, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer stB.Close()
+
+	saveDir := t.TempDir()
+	sinkA := newTestSink()
+	sinkB := newTestSink()
+
+	engA := NewTransferEngine(Config{DeviceID: "a", DeviceName: "Mac A", DeviceType: "laptop"}, idA, nil, sinkA)
+	engB := NewTransferEngine(Config{DeviceID: "b", DeviceName: "Win B", DeviceType: "desktop", SaveDir: saveDir}, idB, stB, sinkB)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	portB, err := engB.Start(ctx, 0)
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer engB.Stop()
+
+	// Build a folder tree: Album/note.txt + Album/nested/big.bin (6 MiB = 2 blocks).
+	rootDir := filepath.Join(t.TempDir(), "Album")
+	if err := os.MkdirAll(filepath.Join(rootDir, "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	noteBytes := []byte("hello folder transfer")
+	if err := os.WriteFile(filepath.Join(rootDir, "note.txt"), noteBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile note: %v", err)
+	}
+	bigBytes := make([]byte, 6*1024*1024)
+	if _, err := rand.Read(bigBytes); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	bigPath := filepath.Join(rootDir, "nested", "big.bin")
+	if err := os.WriteFile(bigPath, bigBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile big: %v", err)
+	}
+
+	// Simulate an interrupted transfer where block 0 (4 MiB) of big.bin (fileID 1)
+	// was already written to the partial file and recorded in SQLite.
+	_, tidHex := newTransferID()
+	entries, _, err := expandPaths([]string{rootDir})
+	if err != nil {
+		t.Fatalf("expandPaths: %v", err)
+	}
+	var bigEntry localFileEntry
+	for _, e := range entries {
+		if e.info.Name == "big.bin" {
+			bigEntry = e
+		}
+	}
+	partPath := partialFilePath(saveDir, tidHex, bigEntry.info.FileID)
+	if err := os.WriteFile(partPath, bigBytes[:proto.DefaultBlockSize], 0o644); err != nil {
+		t.Fatalf("WriteFile partial: %v", err)
+	}
+	bm := store.NewBitmap(2)
+	bm.SetBlock(0)
+	if err := stB.SavePartial(store.PartialRecord{
+		TransferID:     tidHex,
+		FileID:         bigEntry.info.FileID,
+		PartPath:       partPath,
+		BlockSize:      proto.DefaultBlockSize,
+		TotalBytes:     bigEntry.info.Size,
+		FirstBlockHash: bigEntry.info.FirstBlockHash,
+		Bitmap:         bm.Bytes(),
+	}); err != nil {
+		t.Fatalf("SavePartial: %v", err)
+	}
+
+	// Now resume with the same transfer_id!
+	if _, err := engA.SendItems(ctx, "127.0.0.1", portB, []string{rootDir}, tidHex); err != nil {
+		t.Fatalf("SendItems resume: %v", err)
+	}
+
+	inc := <-sinkB.incoming
+	if inc["file_count"] != 2 {
+		t.Fatalf("expected 2 files in folder offer, got %+v", inc)
+	}
+	if err := engB.RespondTransfer(tidHex, true); err != nil {
+		t.Fatalf("RespondTransfer: %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-sinkA.done:
+		case <-sinkB.done:
+		case e := <-sinkA.errCh:
+			t.Fatalf("sender error: %+v", e)
+		case e := <-sinkB.errCh:
+			t.Fatalf("receiver error: %+v", e)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for resumed folder transfer")
+		}
+	}
+
+	gotNote, err := os.ReadFile(filepath.Join(saveDir, "Album", "note.txt"))
+	if err != nil || !bytes.Equal(gotNote, noteBytes) {
+		t.Fatalf("note.txt mismatch: err=%v", err)
+	}
+	gotBig, err := os.ReadFile(filepath.Join(saveDir, "Album", "nested", "big.bin"))
+	if err != nil || !bytes.Equal(gotBig, bigBytes) {
+		t.Fatalf("big.bin mismatch after resume: err=%v len=%d", err, len(gotBig))
 	}
 }

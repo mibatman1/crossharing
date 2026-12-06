@@ -79,5 +79,8 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(repo.transfers.single.status, TransferStatus.complete);
     expect(repo.transfers.single.savedPath, '/tmp/hello.txt');
+
+    repo.cancel('t1');
+    expect(core.calls.last['method'], 'cancel_transfer');
   });
 }

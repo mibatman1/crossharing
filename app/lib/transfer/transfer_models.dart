@@ -14,6 +14,7 @@ class IncomingTransferRequest {
     required this.fileName,
     required this.fileSize,
     required this.sasEmojis,
+    this.fileCount = 1,
   });
 
   final String transferId;
@@ -21,6 +22,7 @@ class IncomingTransferRequest {
   final String fileName;
   final int fileSize;
   final String sasEmojis;
+  final int fileCount;
 
   factory IncomingTransferRequest.fromJson(Map<String, dynamic> json) {
     return IncomingTransferRequest(
@@ -29,6 +31,7 @@ class IncomingTransferRequest {
       fileName: (json['file_name'] ?? 'file') as String,
       fileSize: (json['file_size'] as num?)?.toInt() ?? 0,
       sasEmojis: (json['sas'] ?? '') as String,
+      fileCount: (json['file_count'] as num?)?.toInt() ?? 1,
     );
   }
 }

@@ -77,7 +77,11 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: Text('${req.peerName} wants to send a file'),
+        title: Text(
+          req.fileCount > 1
+              ? '${req.peerName} wants to send ${req.fileCount} files'
+              : '${req.peerName} wants to send a file',
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -121,12 +125,41 @@ class _HomeScreenState extends State<HomeScreen> {
     final transferRepo = widget.transferRepository;
     if (transferRepo == null) return;
 
-    final files = await FilePicker.pickFiles();
-    if (files.isEmpty) return;
-    final path = files.first.path;
-    if (path == null || path.isEmpty) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file),
+              title: const Text('Send files'),
+              onTap: () => Navigator.of(ctx).pop('files'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder),
+              title: const Text('Send folder'),
+              onTap: () => Navigator.of(ctx).pop('folder'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null) return;
 
-    final resp = transferRepo.sendFile(peer: peer, filePath: path);
+    List<String> paths = const [];
+    if (choice == 'files') {
+      final files = await FilePicker.pickFiles();
+      paths = files.map((f) => f.path).whereType<String>().where((p) => p.isNotEmpty).toList();
+    } else if (choice == 'folder') {
+      final dir = await FilePicker.getDirectoryPath();
+      if (dir != null && dir.isNotEmpty) {
+        paths = [dir];
+      }
+    }
+    if (paths.isEmpty) return;
+
+    final resp = transferRepo.sendItems(peer: peer, paths: paths);
     if (mounted && resp['ok'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Send failed: ${resp['error']}')),
@@ -226,7 +259,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
-                ...transfers.map((item) => _TransferTile(item: item)),
+                ...transfers.map(
+                  (item) => _TransferTile(
+                    item: item,
+                    onCancel: item.status == TransferStatus.waitingAccept ||
+                            item.status == TransferStatus.transferring
+                        ? () => widget.transferRepository?.cancel(item.transferId)
+                        : null,
+                  ),
+                ),
               ],
             ],
           ),
@@ -381,9 +422,10 @@ class _PeerTile extends StatelessWidget {
 }
 
 class _TransferTile extends StatelessWidget {
-  const _TransferTile({required this.item});
+  const _TransferTile({required this.item, this.onCancel});
 
   final TransferItem item;
+  final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) {
@@ -415,6 +457,12 @@ class _TransferTile extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
+                if (onCancel != null)
+                  IconButton(
+                    tooltip: 'Cancel transfer',
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: onCancel,
+                  ),
               ],
             ),
             const SizedBox(height: 6),

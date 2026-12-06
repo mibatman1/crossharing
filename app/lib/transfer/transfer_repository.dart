@@ -29,11 +29,26 @@ class TransferRepository extends ChangeNotifier {
     required Peer peer,
     required String filePath,
   }) {
-    return _core.call('send_file', {
+    return sendItems(peer: peer, paths: [filePath]);
+  }
+
+  /// Starts sending multiple files and/or folders (optionally resuming by ID).
+  Map<String, dynamic> sendItems({
+    required Peer peer,
+    required List<String> paths,
+    String? transferId,
+  }) {
+    return _core.call('send_items', {
       'ip': peer.ip,
       'port': peer.port,
-      'file_path': filePath,
+      'paths': paths,
+      if (transferId != null && transferId.isNotEmpty) 'transfer_id': transferId,
     });
+  }
+
+  /// Cancels an active or waiting transfer.
+  Map<String, dynamic> cancel(String transferId) {
+    return _core.call('cancel_transfer', {'transfer_id': transferId});
   }
 
   /// Accepts or declines the current incoming transfer offer.
