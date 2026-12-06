@@ -157,7 +157,9 @@ class CroSharingBridge implements CoreClient {
       return DynamicLibrary.process();
     }
     if (Platform.isMacOS) {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
       for (final candidate in [
+        '$exeDir/../Frameworks/libcrosharing.dylib',
         'libcrosharing.dylib',
         '../core/build/libcrosharing.dylib',
         'core/build/libcrosharing.dylib',
