@@ -154,7 +154,25 @@ class CroSharingBridge implements CoreClient {
 
   static DynamicLibrary _openDefaultLibrary() {
     if (Platform.isIOS) {
-      return DynamicLibrary.process();
+      // Xcode 16+ debug builds place linked static archives in Runner.debug.dylib
+      // instead of the main Runner executable, so try process() first, then fallback.
+      final proc = DynamicLibrary.process();
+      if (proc.providesSymbol('cs_init')) {
+        return proc;
+      }
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      for (final candidate in [
+        '$exeDir/Runner.debug.dylib',
+        'Runner.debug.dylib',
+      ]) {
+        try {
+          final lib = DynamicLibrary.open(candidate);
+          if (lib.providesSymbol('cs_init')) {
+            return lib;
+          }
+        } catch (_) {}
+      }
+      return proc;
     }
     if (Platform.isMacOS) {
       final exeDir = File(Platform.resolvedExecutable).parent.path;

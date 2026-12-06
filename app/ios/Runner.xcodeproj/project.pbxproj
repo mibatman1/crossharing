@@ -383,6 +383,16 @@
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-export_dynamic",
+					"-Wl,-u,_cs_init",
+					"-Wl,-u,_cs_set_event_callback",
+					"-Wl,-u,_cs_call",
+					"-Wl,-u,_cs_free",
+					"-Wl,-u,_cs_shutdown",
+				);
+				STRIP_STYLE = "non-global";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -564,6 +574,16 @@
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-export_dynamic",
+					"-Wl,-u,_cs_init",
+					"-Wl,-u,_cs_set_event_callback",
+					"-Wl,-u,_cs_call",
+					"-Wl,-u,_cs_free",
+					"-Wl,-u,_cs_shutdown",
+				);
+				STRIP_STYLE = "non-global";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -586,6 +606,16 @@
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = Runner/Info.plist;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-export_dynamic",
+					"-Wl,-u,_cs_init",
+					"-Wl,-u,_cs_set_event_callback",
+					"-Wl,-u,_cs_call",
+					"-Wl,-u,_cs_free",
+					"-Wl,-u,_cs_shutdown",
+				);
+				STRIP_STYLE = "non-global";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
