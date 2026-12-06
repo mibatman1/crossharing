@@ -242,3 +242,74 @@ func TestFolderAndResumeTransfer(t *testing.T) {
 		t.Fatalf("big.bin mismatch after resume: err=%v len=%d", err, len(gotBig))
 	}
 }
+
+func TestMineAutoAcceptAndKeyMismatchBlock(t *testing.T) {
+	idA, _ := transport.NewIdentity()
+	idB, _ := transport.NewIdentity()
+	stB, _ := store.OpenSQLite(":memory:")
+	defer stB.Close()
+
+	saveDir := t.TempDir()
+	sinkA := newTestSink()
+	sinkB := newTestSink()
+
+	engA := NewTransferEngine(Config{DeviceID: "dev-a", DeviceName: "Mac A", DeviceType: "laptop"}, idA, nil, sinkA)
+	engB := NewTransferEngine(Config{DeviceID: "dev-b", DeviceName: "iPhone B", DeviceType: "phone", SaveDir: saveDir}, idB, stB, sinkB)
+
+	// Mark dev-a as "Mine" on B -> transfers should auto-accept without incoming prompt.
+	if err := stB.SaveTrustedDevice(store.TrustedDevice{
+		DeviceID:    "dev-a",
+		Name:        "Mac A",
+		Type:        "laptop",
+		Fingerprint: idA.Fingerprint,
+		IsMine:      true,
+	}); err != nil {
+		t.Fatalf("SaveTrustedDevice: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	portB, err := engB.Start(ctx, 0)
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer engB.Stop()
+
+	srcPath := filepath.Join(t.TempDir(), "auto.txt")
+	_ = os.WriteFile(srcPath, []byte("auto accepted"), 0o600)
+
+	if _, err := engA.SendFile(ctx, "127.0.0.1", portB, srcPath); err != nil {
+		t.Fatalf("SendFile: %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-sinkA.done:
+		case <-sinkB.done:
+		case inc := <-sinkB.incoming:
+			t.Fatalf("expected Mine device to auto-accept without incoming prompt, got %+v", inc)
+		case e := <-sinkA.errCh:
+			t.Fatalf("sender error: %+v", e)
+		case e := <-sinkB.errCh:
+			t.Fatalf("receiver error: %+v", e)
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for auto-accept transfer")
+		}
+	}
+
+	// Now simulate an attacker with device_id "dev-a" but a different identity key!
+	idAttacker, _ := transport.NewIdentity()
+	engAttacker := NewTransferEngine(Config{DeviceID: "dev-a", DeviceName: "Fake Mac A", DeviceType: "laptop"}, idAttacker, nil, sinkA)
+	if _, err := engAttacker.SendFile(ctx, "127.0.0.1", portB, srcPath); err != nil {
+		t.Fatalf("SendFile attacker: %v", err)
+	}
+
+	select {
+	case e := <-sinkB.errCh:
+		if e["error"] == nil {
+			t.Fatalf("expected key mismatch error")
+		}
+	case <-ctx.Done():
+		t.Fatalf("expected key mismatch block on B")
+	}
+}

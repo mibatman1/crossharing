@@ -54,4 +54,40 @@ func TestBitmapAndSQLiteStore(t *testing.T) {
 	if err != nil || afterPrune != nil {
 		t.Fatalf("expected expired partial to be pruned, got %+v", afterPrune)
 	}
+
+	// Identity seed & trusted devices persistence.
+	seed := make([]byte, 32)
+	seed[0] = 7
+	if err := s.SaveIdentitySeed(seed); err != nil {
+		t.Fatalf("SaveIdentitySeed: %v", err)
+	}
+	gotSeed, err := s.LoadIdentitySeed()
+	if err != nil || len(gotSeed) != 32 || gotSeed[0] != 7 {
+		t.Fatalf("LoadIdentitySeed mismatch")
+	}
+
+	err = s.SaveTrustedDevice(TrustedDevice{
+		DeviceID:    "dev-1",
+		Name:        "iPhone",
+		Type:        "phone",
+		Fingerprint: "AAAAA-BBBBB-CCCCC-DDDDD",
+		IsMine:      false,
+	})
+	if err != nil {
+		t.Fatalf("SaveTrustedDevice: %v", err)
+	}
+	if err := s.SetDeviceMine("dev-1", true); err != nil {
+		t.Fatalf("SetDeviceMine: %v", err)
+	}
+	byFP, err := s.GetTrustedByFingerprint("AAAAA-BBBBB-CCCCC-DDDDD")
+	if err != nil || byFP == nil || !byFP.IsMine {
+		t.Fatalf("expected trusted Mine device, got %+v err=%v", byFP, err)
+	}
+	if err := s.RemoveTrustedDevice("dev-1"); err != nil {
+		t.Fatalf("RemoveTrustedDevice: %v", err)
+	}
+	list, err := s.ListTrustedDevices()
+	if err != nil || len(list) != 0 {
+		t.Fatalf("expected 0 trusted devices after remove, got %d", len(list))
+	}
 }

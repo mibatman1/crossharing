@@ -34,6 +34,11 @@ type EventSink interface {
 	OnTransferEvent(eventType string, payload any)
 }
 
+// PairHandler handles incoming pairing requests on the QUIC control stream.
+type PairHandler interface {
+	HandleIncomingPair(conn *quic.Conn, ctrl *quic.Stream, peerHello proto.Hello, firstEnv proto.Envelope)
+}
+
 // Config configures the TransferEngine.
 type Config struct {
 	DeviceID   string
@@ -57,6 +62,7 @@ type TransferEngine struct {
 	identity *transport.Identity
 	store    store.Store
 	sink     EventSink
+	pairer   PairHandler
 	listener *quic.Listener
 	port     int
 
@@ -118,6 +124,13 @@ func (te *TransferEngine) Port() int {
 func (te *TransferEngine) SetSaveDir(dir string) {
 	te.mu.Lock()
 	te.cfg.SaveDir = dir
+	te.mu.Unlock()
+}
+
+// SetPairHandler attaches a handler for incoming QR/code pairing requests.
+func (te *TransferEngine) SetPairHandler(ph PairHandler) {
+	te.mu.Lock()
+	te.pairer = ph
 	te.mu.Unlock()
 }
 
@@ -593,14 +606,49 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 		return
 	}
 
-	// 2. Read OFFER.
+	// 2. Read OFFER or PAIR_* message.
 	offerEnv, err := proto.ReadControl(ctrl)
-	if err != nil || offerEnv.Type != proto.MsgOffer {
+	if err != nil {
+		return
+	}
+	if offerEnv.Type == proto.MsgPairQR || offerEnv.Type == proto.MsgPairCode {
+		te.mu.Lock()
+		ph := te.pairer
+		te.mu.Unlock()
+		if ph != nil {
+			ph.HandleIncomingPair(conn, ctrl, peerHello, offerEnv)
+		}
+		return
+	}
+	if offerEnv.Type != proto.MsgOffer {
 		return
 	}
 	var offer proto.Offer
 	if err := cbor.Unmarshal(offerEnv.Payload, &offer); err != nil || len(offer.Files) == 0 {
 		return
+	}
+
+	// Enforce pinned-key verification: if this device_id was paired with a
+	// different public key fingerprint, block immediately with a warning.
+	isMine := false
+	if te.store != nil && peerHello.DeviceID != "" {
+		if trusted, err := te.store.GetTrustedByDeviceID(peerHello.DeviceID); err == nil && trusted != nil {
+			if trusted.Fingerprint != peerFP {
+				te.emit("transfer_error", map[string]any{
+					"transfer_id": offer.TransferID,
+					"direction":   "receive",
+					"peer_name":   peerHello.DeviceName,
+					"file_name":   proto.SanitizeFilename(offer.Files[0].Name),
+					"error":       fmt.Sprintf("BLOCKED: %s's identity key changed (possible MITM)", peerHello.DeviceName),
+				})
+				_ = proto.WriteControl(ctrl, proto.MsgDecline, proto.Decline{
+					TransferID: offer.TransferID,
+					Reason:     "key_mismatch",
+				})
+				return
+			}
+			isMine = trusted.IsMine
+		}
 	}
 
 	displayName := proto.SanitizeFilename(offer.Files[0].Name)
@@ -627,33 +675,37 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 		})
 	}
 
-	// 3. Ask the UI to Accept or Decline.
-	dec := &pendingDecision{ch: make(chan bool, 1)}
-	te.mu.Lock()
-	te.pending[offer.TransferID] = dec
-	te.mu.Unlock()
-
-	te.emit("transfer_incoming", map[string]any{
-		"transfer_id": offer.TransferID,
-		"peer_name":   peerHello.DeviceName,
-		"peer_type":   peerHello.DeviceType,
-		"peer_fp":     peerFP,
-		"file_name":   displayName,
-		"file_count":  len(offer.Files),
-		"file_size":   offer.TotalSize,
-		"sas":         sasStr,
-	})
-
+	// 3. Auto-accept if this peer is a paired "Mine" device; otherwise prompt the user.
 	var accepted bool
-	select {
-	case accepted = <-dec.ch:
-	case <-time.After(2 * time.Minute):
+	if isMine {
+		accepted = true
+	} else {
+		dec := &pendingDecision{ch: make(chan bool, 1)}
 		te.mu.Lock()
-		delete(te.pending, offer.TransferID)
+		te.pending[offer.TransferID] = dec
 		te.mu.Unlock()
-		accepted = false
-	case <-txCtx.Done():
-		return
+
+		te.emit("transfer_incoming", map[string]any{
+			"transfer_id": offer.TransferID,
+			"peer_name":   peerHello.DeviceName,
+			"peer_type":   peerHello.DeviceType,
+			"peer_fp":     peerFP,
+			"file_name":   displayName,
+			"file_count":  len(offer.Files),
+			"file_size":   offer.TotalSize,
+			"sas":         sasStr,
+		})
+
+		select {
+		case accepted = <-dec.ch:
+		case <-time.After(2 * time.Minute):
+			te.mu.Lock()
+			delete(te.pending, offer.TransferID)
+			te.mu.Unlock()
+			accepted = false
+		case <-txCtx.Done():
+			return
+		}
 	}
 
 	if !accepted {

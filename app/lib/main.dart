@@ -9,6 +9,7 @@ import 'discovery/bonsoir_discovery_provider.dart';
 import 'discovery/discovery_provider.dart';
 import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
+import 'pairing/pairing_repository.dart';
 import 'transfer/transfer_repository.dart';
 import 'ui/home_screen.dart';
 
@@ -31,6 +32,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
   GoDiscoveryProvider? _goProvider;
   DiscoveryRepository? _repository;
   TransferRepository? _transferRepository;
+  PairingRepository? _pairingRepository;
   String? _coreError;
   late final String _deviceName;
 
@@ -65,6 +67,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
       _goProvider = goProvider;
       final transferRepo = TransferRepository(core);
       _transferRepository = transferRepo;
+      final pairingRepo = PairingRepository(core)..load();
+      _pairingRepository = pairingRepo;
 
       final providers = <DiscoveryProvider>[goProvider];
       // Add native Bonjour/NSD/DNS-SD discovery when running the real app.
@@ -144,6 +148,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
 
   @override
   void dispose() {
+    _pairingRepository?.dispose();
     _transferRepository?.dispose();
     _repository?.dispose();
     if (widget.coreClient == null) {
@@ -171,6 +176,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
         deviceName: _deviceName,
         repository: _repository,
         transferRepository: _transferRepository,
+        pairingRepository: _pairingRepository,
         onAddManualPeer: _goProvider?.addManualPeer,
         coreError: _coreError,
       ),

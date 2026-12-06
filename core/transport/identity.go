@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mibatman1/crossharing/core/proto"
+	"github.com/mibatman1/crossharing/core/store"
 	"github.com/quic-go/quic-go"
 	"golang.org/x/crypto/hkdf"
 )
@@ -32,6 +33,26 @@ type Identity struct {
 // PinVerifier checks whether a remote peer's fingerprint is allowed.
 // Return an error to block the connection (e.g. when a pinned key changed).
 type PinVerifier func(peerFingerprint string) error
+
+// LoadOrCreateIdentity loads the Ed25519 seed from SQLite if present, or
+// generates and saves a new one so this device's fingerprint stays stable.
+func LoadOrCreateIdentity(st store.Store) (*Identity, error) {
+	if st != nil {
+		if seed, err := st.LoadIdentitySeed(); err == nil && len(seed) == ed25519.SeedSize {
+			priv := ed25519.NewKeyFromSeed(seed)
+			pub := priv.Public().(ed25519.PublicKey)
+			return IdentityFromPrivateKey(priv, pub)
+		}
+	}
+	id, err := NewIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if st != nil {
+		_ = st.SaveIdentitySeed(id.PrivateKey.Seed())
+	}
+	return id, nil
+}
 
 // NewIdentity generates a fresh Ed25519 identity and self-signed X.509 cert.
 func NewIdentity() (*Identity, error) {

@@ -37,6 +37,11 @@ const (
 	MsgFileOK   = "FILE_OK"
 	MsgFileFail = "FILE_FAIL"
 	MsgCancel   = "CANCEL"
+	MsgPairQR   = "PAIR_QR"
+	MsgPairCode = "PAIR_CODE"
+	MsgPairMsg  = "PAIR_MSG"
+	MsgPairDone = "PAIR_DONE"
+	MsgPairFail = "PAIR_FAIL"
 )
 
 // Envelope wraps every CBOR control message on stream 0.
@@ -105,6 +110,28 @@ type FileResult struct {
 // TransferControl carries a CANCEL signal for a transfer.
 type TransferControl struct {
 	TransferID string `cbor:"tid"`
+}
+
+// PairQR asks the remote peer to complete QR-based mutual pinning.
+type PairQR struct {
+	IsMine bool `cbor:"mine"`
+}
+
+// PairCodeStart kicks off a SPAKE2 6-digit code pairing exchange.
+type PairCodeStart struct {
+	MsgA []byte `cbor:"msg"`
+}
+
+// PairCodeMsg carries the responder's SPAKE2 message and HMAC confirmation tag.
+type PairCodeMsg struct {
+	MsgB []byte `cbor:"msg,omitempty"`
+	Tag  []byte `cbor:"tag"`
+}
+
+// PairResult reports whether pairing succeeded or failed.
+type PairResult struct {
+	OK     bool   `cbor:"ok"`
+	Reason string `cbor:"reason,omitempty"`
 }
 
 // WriteControl encodes a typed message as length-prefixed CBOR.

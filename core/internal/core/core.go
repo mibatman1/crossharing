@@ -15,12 +15,13 @@ import (
 	"github.com/mibatman1/crossharing/core/discovery"
 	"github.com/mibatman1/crossharing/core/engine"
 	"github.com/mibatman1/crossharing/core/netif"
+	"github.com/mibatman1/crossharing/core/pairing"
 	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.4.0-f3"
+const Version = "0.5.0-f4"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -70,6 +71,7 @@ type Engine struct {
 	identity   *transport.Identity
 	store      store.Store
 	transfer   *engine.TransferEngine
+	pairing    *pairing.Manager
 	multicast  *discovery.MulticastService
 	addrLister netif.AddressLister
 }
@@ -147,15 +149,6 @@ func (e *Engine) Init(configJSON string) error {
 		_ = e.store.Close()
 		e.store = nil
 	}
-	if e.identity == nil {
-		id, err := transport.NewIdentity()
-		if err != nil {
-			e.mu.Unlock()
-			return fmt.Errorf("create identity: %w", err)
-		}
-		e.identity = id
-	}
-	id := e.identity
 	e.mu.Unlock()
 
 	dbPath := ":memory:"
@@ -168,12 +161,30 @@ func (e *Engine) Init(configJSON string) error {
 	}
 	_ = st.PruneExpiredPartials(7 * 24 * time.Hour)
 
+	e.mu.Lock()
+	if e.identity == nil {
+		id, err := transport.LoadOrCreateIdentity(st)
+		if err != nil {
+			e.mu.Unlock()
+			_ = st.Close()
+			return fmt.Errorf("create identity: %w", err)
+		}
+		e.identity = id
+	}
+	id := e.identity
+	e.mu.Unlock()
+
 	te := engine.NewTransferEngine(engine.Config{
 		DeviceID:   cfg.DeviceID,
 		DeviceName: cfg.DeviceName,
 		DeviceType: cfg.DeviceType,
 		SaveDir:    cfg.SaveDir,
 	}, id, st, e)
+
+	pm := pairing.NewManager(cfg.DeviceID, cfg.DeviceName, cfg.DeviceType, id, st, func(dev store.TrustedDevice) {
+		e.emit("peer_paired", dev)
+	})
+	te.SetPairHandler(pm)
 
 	actualPort, err := te.Start(context.Background(), cfg.ListenPort)
 	if err != nil {
@@ -186,6 +197,7 @@ func (e *Engine) Init(configJSON string) error {
 	e.config = cfg
 	e.store = st
 	e.transfer = te
+	e.pairing = pm
 	e.inited = true
 	e.mu.Unlock()
 
@@ -234,7 +246,9 @@ func (e *Engine) Call(requestJSON string) string {
 	vis := e.visibility
 	lister := e.addrLister
 	id := e.identity
+	st := e.store
 	te := e.transfer
+	pm := e.pairing
 	e.mu.RUnlock()
 
 	if !inited && req.Method != "version" {
@@ -403,6 +417,101 @@ func (e *Engine) Call(requestJSON string) string {
 			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"cancelled": te.CancelTransfer(p.TransferID)}})
+	case "get_pairing_qr":
+		if id == nil {
+			return marshalResp(Response{OK: false, Error: "identity not ready"})
+		}
+		ips, _ := netif.LocalIPs(lister)
+		ip := "127.0.0.1"
+		if len(ips) > 0 {
+			ip = ips[0]
+		}
+		uri := pairing.BuildQRURI(ip, cfg.ListenPort, id.Fingerprint, cfg.DeviceName, cfg.DeviceType)
+		return marshalResp(Response{OK: true, Result: map[string]any{"uri": uri, "fingerprint": id.Fingerprint}})
+	case "pair_by_qr":
+		var p struct {
+			URI    string `json:"uri"`
+			IsMine bool   `json:"is_mine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid pair_by_qr params"})
+		}
+		if pm == nil {
+			return marshalResp(Response{OK: false, Error: "pairing not ready"})
+		}
+		dev, err := pm.PairByQR(context.Background(), p.URI, p.IsMine)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: dev})
+	case "start_code_pairing":
+		if pm == nil {
+			return marshalResp(Response{OK: false, Error: "pairing not ready"})
+		}
+		sess, err := pm.StartCodeSession()
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"code": sess.Code, "expires_at": sess.ExpiresAt.Unix()}})
+	case "pair_with_code":
+		var p struct {
+			IP     string `json:"ip"`
+			Port   int    `json:"port"`
+			Code   string `json:"code"`
+			IsMine bool   `json:"is_mine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid pair_with_code params"})
+		}
+		if pm == nil {
+			return marshalResp(Response{OK: false, Error: "pairing not ready"})
+		}
+		dev, err := pm.PairWithCode(context.Background(), p.IP, p.Port, p.Code, p.IsMine)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: dev})
+	case "list_trusted":
+		if st == nil {
+			return marshalResp(Response{OK: true, Result: map[string]any{"devices": []any{}}})
+		}
+		list, err := st.ListTrustedDevices()
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		if list == nil {
+			list = []store.TrustedDevice{}
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"devices": list}})
+	case "set_device_mine":
+		var p struct {
+			DeviceID string `json:"device_id"`
+			IsMine   bool   `json:"is_mine"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid set_device_mine params"})
+		}
+		if st == nil {
+			return marshalResp(Response{OK: false, Error: "store not ready"})
+		}
+		if err := st.SetDeviceMine(p.DeviceID, p.IsMine); err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"updated": true}})
+	case "remove_trusted":
+		var p struct {
+			DeviceID string `json:"device_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid remove_trusted params"})
+		}
+		if st == nil {
+			return marshalResp(Response{OK: false, Error: "store not ready"})
+		}
+		if err := st.RemoveTrustedDevice(p.DeviceID); err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"removed": true}})
 	case "respond_transfer":
 		var p struct {
 			TransferID string `json:"transfer_id"`

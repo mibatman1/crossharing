@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 
 import '../discovery/discovery_repository.dart';
 import '../discovery/peer.dart';
+import '../pairing/pairing_repository.dart';
 import '../transfer/transfer_models.dart';
 import '../transfer/transfer_repository.dart';
+import 'pairing_screen.dart';
 
 /// Callback used when the user adds a peer manually by IP address.
 typedef AddManualPeerFn = Map<String, dynamic> Function({
@@ -21,6 +23,7 @@ class HomeScreen extends StatefulWidget {
     required this.deviceName,
     required this.repository,
     required this.transferRepository,
+    this.pairingRepository,
     this.onAddManualPeer,
     this.coreError,
   });
@@ -28,6 +31,7 @@ class HomeScreen extends StatefulWidget {
   final String deviceName;
   final DiscoveryRepository? repository;
   final TransferRepository? transferRepository;
+  final PairingRepository? pairingRepository;
   final AddManualPeerFn? onAddManualPeer;
   final String? coreError;
 
@@ -203,6 +207,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.refresh),
                 onPressed: repo.refreshLocalIps,
               ),
+              if (widget.pairingRepository != null)
+                IconButton(
+                  tooltip: 'Pair & Trusted Devices',
+                  icon: const Icon(Icons.qr_code_2),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => PairingScreen(
+                          pairingRepository: widget.pairingRepository!,
+                          nearbyPeers: repo.peers,
+                        ),
+                      ),
+                    );
+                  },
+                ),
               if (widget.onAddManualPeer != null)
                 IconButton(
                   tooltip: 'Connect by IP',

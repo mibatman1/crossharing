@@ -111,8 +111,30 @@ type TransferRecord struct {
 	FinishedAt int64
 }
 
+// TrustedDevice represents a paired device whose public-key fingerprint is pinned.
+type TrustedDevice struct {
+	DeviceID    string `json:"device_id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	IsMine      bool   `json:"is_mine"`
+	PairedAt    int64  `json:"paired_at"`
+	LastSeenAt  int64  `json:"last_seen_at"`
+	LastIP      string `json:"last_ip"`
+}
+
 // Store defines the persistence contract (Repository pattern).
 type Store interface {
+	LoadIdentitySeed() ([]byte, error)
+	SaveIdentitySeed(seed []byte) error
+
+	SaveTrustedDevice(dev TrustedDevice) error
+	GetTrustedByDeviceID(deviceID string) (*TrustedDevice, error)
+	GetTrustedByFingerprint(fingerprint string) (*TrustedDevice, error)
+	ListTrustedDevices() ([]TrustedDevice, error)
+	SetDeviceMine(deviceID string, isMine bool) error
+	RemoveTrustedDevice(deviceID string) error
+
 	SavePartial(rec PartialRecord) error
 	GetPartial(transferID string, fileID uint32) (*PartialRecord, error)
 	DeletePartial(transferID string, fileID uint32) error
@@ -142,6 +164,21 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 
 	schema := `
+	CREATE TABLE IF NOT EXISTS identity (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		seed BLOB NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS trusted_devices (
+		device_id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		type TEXT NOT NULL,
+		fingerprint TEXT NOT NULL UNIQUE,
+		is_mine INTEGER NOT NULL DEFAULT 0,
+		paired_at INTEGER NOT NULL,
+		last_seen_at INTEGER NOT NULL DEFAULT 0,
+		last_ip TEXT NOT NULL DEFAULT ''
+	);
 	CREATE TABLE IF NOT EXISTS partials (
 		transfer_id TEXT NOT NULL,
 		file_id INTEGER NOT NULL,
@@ -168,6 +205,110 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) LoadIdentitySeed() ([]byte, error) {
+	var seed []byte
+	err := s.db.QueryRow(`SELECT seed FROM identity WHERE id = 1`).Scan(&seed)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return seed, err
+}
+
+func (s *SQLiteStore) SaveIdentitySeed(seed []byte) error {
+	_, err := s.db.Exec(`
+		INSERT INTO identity (id, seed, created_at) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET seed = excluded.seed`,
+		seed, time.Now().Unix(),
+	)
+	return err
+}
+
+func (s *SQLiteStore) SaveTrustedDevice(dev TrustedDevice) error {
+	now := dev.PairedAt
+	if now == 0 {
+		now = time.Now().Unix()
+	}
+	mineInt := 0
+	if dev.IsMine {
+		mineInt = 1
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO trusted_devices (device_id, name, type, fingerprint, is_mine, paired_at, last_seen_at, last_ip)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id) DO UPDATE SET
+			name = excluded.name,
+			type = excluded.type,
+			fingerprint = excluded.fingerprint,
+			is_mine = excluded.is_mine,
+			last_seen_at = excluded.last_seen_at,
+			last_ip = excluded.last_ip`,
+		dev.DeviceID, dev.Name, dev.Type, dev.Fingerprint, mineInt, now, dev.LastSeenAt, dev.LastIP,
+	)
+	return err
+}
+
+func (s *SQLiteStore) GetTrustedByDeviceID(deviceID string) (*TrustedDevice, error) {
+	return s.scanTrusted(s.db.QueryRow(`
+		SELECT device_id, name, type, fingerprint, is_mine, paired_at, last_seen_at, last_ip
+		FROM trusted_devices WHERE device_id = ?`, deviceID))
+}
+
+func (s *SQLiteStore) GetTrustedByFingerprint(fingerprint string) (*TrustedDevice, error) {
+	return s.scanTrusted(s.db.QueryRow(`
+		SELECT device_id, name, type, fingerprint, is_mine, paired_at, last_seen_at, last_ip
+		FROM trusted_devices WHERE fingerprint = ?`, fingerprint))
+}
+
+func (s *SQLiteStore) scanTrusted(row *sql.Row) (*TrustedDevice, error) {
+	var dev TrustedDevice
+	var mineInt int
+	err := row.Scan(&dev.DeviceID, &dev.Name, &dev.Type, &dev.Fingerprint, &mineInt, &dev.PairedAt, &dev.LastSeenAt, &dev.LastIP)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dev.IsMine = mineInt != 0
+	return &dev, nil
+}
+
+func (s *SQLiteStore) ListTrustedDevices() ([]TrustedDevice, error) {
+	rows, err := s.db.Query(`
+		SELECT device_id, name, type, fingerprint, is_mine, paired_at, last_seen_at, last_ip
+		FROM trusted_devices ORDER BY paired_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TrustedDevice
+	for rows.Next() {
+		var dev TrustedDevice
+		var mineInt int
+		if err := rows.Scan(&dev.DeviceID, &dev.Name, &dev.Type, &dev.Fingerprint, &mineInt, &dev.PairedAt, &dev.LastSeenAt, &dev.LastIP); err != nil {
+			return nil, err
+		}
+		dev.IsMine = mineInt != 0
+		out = append(out, dev)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) SetDeviceMine(deviceID string, isMine bool) error {
+	mineInt := 0
+	if isMine {
+		mineInt = 1
+	}
+	_, err := s.db.Exec(`UPDATE trusted_devices SET is_mine = ? WHERE device_id = ?`, mineInt, deviceID)
+	return err
+}
+
+func (s *SQLiteStore) RemoveTrustedDevice(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM trusted_devices WHERE device_id = ?`, deviceID)
+	return err
 }
 
 func (s *SQLiteStore) SavePartial(rec PartialRecord) error {
