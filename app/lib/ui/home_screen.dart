@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../discovery/discovery_repository.dart';
 import '../discovery/peer.dart';
@@ -145,11 +146,21 @@ class _HomeScreenState extends State<HomeScreen> {
               title: const Text('Send folder'),
               onTap: () => Navigator.of(ctx).pop('folder'),
             ),
+            ListTile(
+              leading: const Icon(Icons.content_paste),
+              title: const Text('Send text / clipboard'),
+              onTap: () => Navigator.of(ctx).pop('text'),
+            ),
           ],
         ),
       ),
     );
     if (choice == null) return;
+
+    if (choice == 'text') {
+      await _showSendTextDialog(peer, transferRepo);
+      return;
+    }
 
     List<String> paths = const [];
     if (choice == 'files') {
@@ -164,6 +175,44 @@ class _HomeScreenState extends State<HomeScreen> {
     if (paths.isEmpty) return;
 
     final resp = transferRepo.sendItems(peer: peer, paths: paths);
+    if (mounted && resp['ok'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Send failed: ${resp['error']}')),
+      );
+    }
+  }
+
+  Future<void> _showSendTextDialog(Peer peer, TransferRepository repo) async {
+    final clip = await Clipboard.getData('text/plain');
+    if (!mounted) return;
+    final controller = TextEditingController(text: clip?.text ?? '');
+
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Send text to ${peer.name}'),
+        content: TextField(
+          controller: controller,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            hintText: 'Paste or type text / URL...',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+
+    if (send != true) return;
+    final resp = repo.sendText(peer: peer, text: controller.text);
     if (mounted && resp['ok'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Send failed: ${resp['error']}')),
@@ -198,6 +247,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, _) {
         final peers = repo.peers;
         final transfers = widget.transferRepository?.transfers ?? const [];
+        final texts = widget.transferRepository?.receivedTexts ?? const [];
         return Scaffold(
           appBar: AppBar(
             title: const Text('CroSharing'),
@@ -271,6 +321,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => _pickAndSendFile(peer),
                   ),
                 ),
+              if (texts.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                Text(
+                  'Received text (${texts.length})',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                ...texts.map((t) => _ReceivedTextTile(item: t)),
+              ],
               if (transfers.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 Text(
@@ -435,6 +494,33 @@ class _PeerTile extends StatelessWidget {
             ? const Icon(Icons.verified_user)
             : const Icon(Icons.send),
         onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _ReceivedTextTile extends StatelessWidget {
+  const _ReceivedTextTile({required this.item});
+
+  final ReceivedTextItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        leading: Icon(item.isUrl ? Icons.link : Icons.notes),
+        title: Text(item.text, maxLines: 3, overflow: TextOverflow.ellipsis),
+        subtitle: Text('From ${item.peerName}${item.isMine ? " • auto-copied" : ""}'),
+        trailing: TextButton.icon(
+          icon: const Icon(Icons.copy, size: 16),
+          label: const Text('Copy'),
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: item.text));
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Copied to clipboard')),
+            );
+          },
+        ),
       ),
     );
   }

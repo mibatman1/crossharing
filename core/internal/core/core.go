@@ -21,7 +21,7 @@ import (
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.5.0-f4"
+const Version = "0.6.0-f5"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -417,6 +417,23 @@ func (e *Engine) Call(requestJSON string) string {
 			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"cancelled": te.CancelTransfer(p.TransferID)}})
+	case "send_text":
+		var p struct {
+			IP   string `json:"ip"`
+			Port int    `json:"port"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid send_text params"})
+		}
+		if te == nil {
+			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
+		}
+		tid, err := te.SendText(context.Background(), p.IP, p.Port, p.Text)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"transfer_id": tid}})
 	case "get_pairing_qr":
 		if id == nil {
 			return marshalResp(Response{OK: false, Error: "identity not ready"})

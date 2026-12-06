@@ -27,6 +27,7 @@ import (
 const (
 	chunkBytes         = 64 * 1024 // 64 KiB read/write buffer
 	maxConcurrentFiles = 4         // Up to 4 unidirectional file streams at once
+	maxTextBytes       = 1 << 20   // 1 MiB cap for clipboard/text sharing
 )
 
 // EventSink receives transfer lifecycle events (Observer pattern).
@@ -196,6 +197,84 @@ func (te *TransferEngine) RespondTransfer(transferID string, accept bool) error 
 // SendFile sends a single file (kept for convenience).
 func (te *TransferEngine) SendFile(ctx context.Context, ip string, port int, filePath string) (string, error) {
 	return te.SendItems(ctx, ip, port, []string{filePath}, "")
+}
+
+// SendText sends clipboard or text content (up to 1 MB) over E2EE QUIC.
+func (te *TransferEngine) SendText(ctx context.Context, ip string, port int, text string) (string, error) {
+	if len(text) == 0 {
+		return "", fmt.Errorf("text cannot be empty")
+	}
+	if len(text) > maxTextBytes {
+		return "", fmt.Errorf("text exceeds 1 MB limit")
+	}
+	_, tidHex := newTransferID()
+	addr := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
+
+	go func() {
+		connCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+
+		fail := func(err error) {
+			te.emit("transfer_error", map[string]any{
+				"transfer_id": tidHex,
+				"direction":   "send",
+				"file_name":   "Clipboard text",
+				"error":       err.Error(),
+			})
+		}
+
+		conn, err := quic.DialAddr(connCtx, addr, te.identity.ClientTLSConfig(nil), &quic.Config{MaxIdleTimeout: 15 * time.Second})
+		if err != nil {
+			fail(err)
+			return
+		}
+		defer conn.CloseWithError(0, "done")
+
+		ctrl, err := conn.OpenStreamSync(connCtx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := proto.WriteControl(ctrl, proto.MsgHello, proto.Hello{
+			ProtocolVersion: proto.ProtocolVersion,
+			DeviceID:        te.cfg.DeviceID,
+			DeviceName:      te.cfg.DeviceName,
+			DeviceType:      te.cfg.DeviceType,
+		}); err != nil {
+			fail(err)
+			return
+		}
+		env, err := proto.ReadControl(ctrl)
+		if err != nil || env.Type != proto.MsgHello {
+			fail(fmt.Errorf("handshake failed: %v", err))
+			return
+		}
+		var peerHello proto.Hello
+		_ = cbor.Unmarshal(env.Payload, &peerHello)
+
+		if err := proto.WriteControl(ctrl, proto.MsgText, proto.TextPayload{
+			TransferID: tidHex,
+			Text:       text,
+		}); err != nil {
+			fail(err)
+			return
+		}
+
+		ack, err := proto.ReadControl(ctrl)
+		if err != nil || ack.Type != proto.MsgFileOK {
+			fail(fmt.Errorf("peer did not confirm text: %v", err))
+			return
+		}
+		te.emit("transfer_complete", map[string]any{
+			"transfer_id": tidHex,
+			"direction":   "send",
+			"peer_name":   peerHello.DeviceName,
+			"file_name":   "Clipboard text",
+			"total_bytes": len(text),
+		})
+	}()
+
+	return tidHex, nil
 }
 
 // SendItems sends multiple files and/or folders recursively.
@@ -620,6 +699,10 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 		}
 		return
 	}
+	if offerEnv.Type == proto.MsgText {
+		te.handleIncomingText(ctrl, peerHello, peerFP, offerEnv)
+		return
+	}
 	if offerEnv.Type != proto.MsgOffer {
 		return
 	}
@@ -930,6 +1013,48 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 	case <-ctrlErrCh:
 	case <-time.After(2 * time.Second):
 	}
+}
+
+func (te *TransferEngine) handleIncomingText(ctrl *quic.Stream, peerHello proto.Hello, peerFP string, env proto.Envelope) {
+	var tp proto.TextPayload
+	if err := cbor.Unmarshal(env.Payload, &tp); err != nil {
+		return
+	}
+	if len(tp.Text) > maxTextBytes {
+		_ = proto.WriteControl(ctrl, proto.MsgFileFail, proto.FileResult{Reason: "text too large"})
+		return
+	}
+
+	isMine := false
+	if te.store != nil && peerHello.DeviceID != "" {
+		if trusted, err := te.store.GetTrustedByDeviceID(peerHello.DeviceID); err == nil && trusted != nil {
+			if trusted.Fingerprint != peerFP {
+				_ = proto.WriteControl(ctrl, proto.MsgFileFail, proto.FileResult{Reason: "key mismatch"})
+				te.emit("transfer_error", map[string]any{
+					"transfer_id": tp.TransferID,
+					"direction":   "receive",
+					"peer_name":   peerHello.DeviceName,
+					"file_name":   "Clipboard text",
+					"error":       fmt.Sprintf("BLOCKED: %s's identity key changed", peerHello.DeviceName),
+				})
+				return
+			}
+			isMine = trusted.IsMine
+		}
+	}
+
+	_ = proto.WriteControl(ctrl, proto.MsgFileOK, proto.FileResult{})
+	_ = ctrl.Close()
+
+	te.emit("text_received", map[string]any{
+		"transfer_id": tp.TransferID,
+		"peer_name":   peerHello.DeviceName,
+		"text":        tp.Text,
+		"is_mine":     isMine,
+	})
+
+	// Wait for sender to close after reading FILE_OK so we don't race CONNECTION_CLOSE.
+	_, _ = io.ReadAll(ctrl)
 }
 
 func (te *TransferEngine) receiveOneFileStream(

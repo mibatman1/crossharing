@@ -30,6 +30,7 @@ const (
 const (
 	MsgHello    = "HELLO"
 	MsgOffer    = "OFFER"
+	MsgText     = "TEXT"
 	MsgAccept   = "ACCEPT"
 	MsgDecline  = "DECLINE"
 	MsgBlockAck = "BLOCK_ACK"
@@ -74,6 +75,12 @@ type Offer struct {
 	Kind       string     `cbor:"kind"` // "files" | "text"
 	Files      []FileInfo `cbor:"files"`
 	TotalSize  int64      `cbor:"total"`
+}
+
+// TextPayload carries clipboard/text content (up to 1 MB) over the control stream.
+type TextPayload struct {
+	TransferID string `cbor:"tid"`
+	Text       string `cbor:"text"`
 }
 
 // Accept confirms which file IDs the receiver wants and any already-saved block bitmaps.

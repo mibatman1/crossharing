@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../core_bridge/core_client.dart';
 import '../discovery/peer.dart';
@@ -19,8 +21,10 @@ class TransferRepository extends ChangeNotifier {
 
   final Map<String, TransferItem> _transfers = {};
   final Queue<IncomingTransferRequest> _incomingQueue = Queue();
+  final List<ReceivedTextItem> _receivedTexts = [];
 
   List<TransferItem> get transfers => _transfers.values.toList().reversed.toList();
+  List<ReceivedTextItem> get receivedTexts => List.unmodifiable(_receivedTexts);
   IncomingTransferRequest? get nextIncoming =>
       _incomingQueue.isEmpty ? null : _incomingQueue.first;
 
@@ -49,6 +53,18 @@ class TransferRepository extends ChangeNotifier {
   /// Cancels an active or waiting transfer.
   Map<String, dynamic> cancel(String transferId) {
     return _core.call('cancel_transfer', {'transfer_id': transferId});
+  }
+
+  /// Sends clipboard or text content (up to 1 MB) to the selected peer.
+  Map<String, dynamic> sendText({
+    required Peer peer,
+    required String text,
+  }) {
+    return _core.call('send_text', {
+      'ip': peer.ip,
+      'port': peer.port,
+      'text': text,
+    });
   }
 
   /// Accepts or declines the current incoming transfer offer.
@@ -136,6 +152,20 @@ class TransferRepository extends ChangeNotifier {
           status: TransferStatus.error,
           error: (payload['error'] ?? 'Transfer failed') as String,
         );
+        notifyListeners();
+        break;
+      case 'text_received':
+        final item = ReceivedTextItem(
+          transferId: (payload['transfer_id'] ?? '') as String,
+          peerName: (payload['peer_name'] ?? 'Peer') as String,
+          text: (payload['text'] ?? '') as String,
+          isMine: (payload['is_mine'] as bool?) ?? false,
+        );
+        _receivedTexts.insert(0, item);
+        // Desktop & Android auto-copy text from "Mine" devices; iOS uses the Copy button.
+        if (item.isMine && !Platform.isIOS) {
+          Clipboard.setData(ClipboardData(text: item.text));
+        }
         notifyListeners();
         break;
     }

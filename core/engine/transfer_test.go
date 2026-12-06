@@ -20,6 +20,7 @@ type testSink struct {
 	incoming chan map[string]any
 	progress chan map[string]any
 	done     chan map[string]any
+	text     chan map[string]any
 	errCh    chan map[string]any
 }
 
@@ -28,6 +29,7 @@ func newTestSink() *testSink {
 		incoming: make(chan map[string]any, 8),
 		progress: make(chan map[string]any, 64),
 		done:     make(chan map[string]any, 8),
+		text:     make(chan map[string]any, 8),
 		errCh:    make(chan map[string]any, 8),
 	}
 }
@@ -44,6 +46,8 @@ func (s *testSink) OnTransferEvent(eventType string, payload any) {
 		}
 	case "transfer_complete":
 		s.done <- m
+	case "text_received":
+		s.text <- m
 	case "transfer_error":
 		s.errCh <- m
 	}
@@ -312,4 +316,41 @@ func TestMineAutoAcceptAndKeyMismatchBlock(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("expected key mismatch block on B")
 	}
+}
+
+func TestTextAndClipboardSharing(t *testing.T) {
+	idA, _ := transport.NewIdentity()
+	idB, _ := transport.NewIdentity()
+	stB, _ := store.OpenSQLite(":memory:")
+	defer stB.Close()
+
+	sinkA := newTestSink()
+	sinkB := newTestSink()
+	engA := NewTransferEngine(Config{DeviceID: "a", DeviceName: "Mac A", DeviceType: "laptop"}, idA, nil, sinkA)
+	engB := NewTransferEngine(Config{DeviceID: "b", DeviceName: "iPhone B", DeviceType: "phone"}, idB, stB, sinkB)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	portB, err := engB.Start(ctx, 0)
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer engB.Stop()
+
+	if _, err := engA.SendText(ctx, "127.0.0.1", portB, "https://crosharing.dev"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+
+	select {
+	case msg := <-sinkB.text:
+		if msg["text"] != "https://crosharing.dev" || msg["peer_name"] != "Mac A" {
+			t.Fatalf("unexpected text_received: %+v", msg)
+		}
+	case e := <-sinkA.errCh:
+		t.Fatalf("sender error: %+v", e)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for text_received")
+	}
+
+	<-sinkA.done
 }

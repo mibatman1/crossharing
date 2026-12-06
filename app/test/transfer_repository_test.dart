@@ -82,5 +82,15 @@ void main() {
 
     repo.cancel('t1');
     expect(core.calls.last['method'], 'cancel_transfer');
+
+    core.emit('text_received', {
+      'transfer_id': 'txt1',
+      'peer_name': 'iPhone',
+      'text': 'https://crosharing.dev',
+      'is_mine': false,
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(repo.receivedTexts.length, 1);
+    expect(repo.receivedTexts.single.isUrl, isTrue);
   });
 }

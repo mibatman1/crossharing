@@ -90,6 +90,26 @@ class TransferItem {
   }
 }
 
+/// Incoming clipboard/text item received from another device.
+class ReceivedTextItem {
+  const ReceivedTextItem({
+    required this.transferId,
+    required this.peerName,
+    required this.text,
+    required this.isMine,
+  });
+
+  final String transferId;
+  final String peerName;
+  final String text;
+  final bool isMine;
+
+  bool get isUrl {
+    final uri = Uri.tryParse(text.trim());
+    return uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+  }
+}
+
 /// Formats byte counts into a short human-readable string (e.g. "4.2 MB").
 String formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
