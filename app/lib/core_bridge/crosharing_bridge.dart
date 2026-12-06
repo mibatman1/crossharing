@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'core_client.dart';
+
 typedef _CsInitNative = Int32 Function(Pointer<Uint8> configJson);
 typedef _CsInitDart = int Function(Pointer<Uint8> configJson);
 
@@ -26,8 +28,8 @@ typedef _MallocDart = Pointer<Uint8> Function(int size);
 typedef _FreeNative = Void Function(Pointer<Uint8> ptr);
 typedef _FreeDart = void Function(Pointer<Uint8> ptr);
 
-/// Bridge to the native CroSharing core (Go today, Rust later) via crosharing.h.
-class CroSharingBridge {
+/// Real CoreClient that talks to the Go library over C FFI.
+class CroSharingBridge implements CoreClient {
   CroSharingBridge({DynamicLibrary? library})
     : _lib = library ?? _openDefaultLibrary() {
     _csInit = _lib.lookupFunction<_CsInitNative, _CsInitDart>('cs_init');
@@ -47,6 +49,7 @@ class CroSharingBridge {
     _malloc = libc.lookupFunction<_MallocNative, _MallocDart>('malloc');
     _free = libc.lookupFunction<_FreeNative, _FreeDart>('free');
 
+    // NativeCallable.listener lets Go call Dart safely from any background thread.
     _nativeCallable = NativeCallable<_CsEventCbNative>.listener(
       _onNativeEvent,
     );
@@ -66,6 +69,7 @@ class CroSharingBridge {
   final StreamController<Map<String, dynamic>> _events =
       StreamController<Map<String, dynamic>>.broadcast();
 
+  @override
   Stream<Map<String, dynamic>> get events => _events.stream;
 
   Pointer<Uint8> _toCString(String s) {
@@ -94,11 +98,12 @@ class CroSharingBridge {
         _events.add(decoded);
       }
     } finally {
+      // Go allocated this string with C.CString, so we must free it here.
       _csFree(ptr);
     }
   }
 
-  /// Initializes (or re-initializes) the core idempotently.
+  @override
   int init({String dataDir = '', String deviceName = ''}) {
     final payload = jsonEncode({
       'data_dir': dataDir,
@@ -112,7 +117,7 @@ class CroSharingBridge {
     }
   }
 
-  /// Calls a synchronous method on the core and returns the decoded JSON response.
+  @override
   Map<String, dynamic> call(String method, [Map<String, dynamic>? params]) {
     final payload = jsonEncode({
       'method': method,
@@ -138,6 +143,7 @@ class CroSharingBridge {
     }
   }
 
+  @override
   void dispose() {
     _csSetEventCb(nullptr);
     _nativeCallable?.close();

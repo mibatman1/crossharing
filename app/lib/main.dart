@@ -1,17 +1,79 @@
-import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'core_bridge/core_client.dart';
 import 'core_bridge/crosharing_bridge.dart';
+import 'discovery/discovery_repository.dart';
+import 'discovery/go_discovery_provider.dart';
+import 'ui/home_screen.dart';
 
 void main() {
   runApp(const CroSharingApp());
 }
 
-class CroSharingApp extends StatelessWidget {
-  const CroSharingApp({super.key, this.bridge});
+class CroSharingApp extends StatefulWidget {
+  const CroSharingApp({super.key, this.coreClient});
 
-  final CroSharingBridge? bridge;
+  /// Optional override so tests can inject a fake CoreClient.
+  final CoreClient? coreClient;
+
+  @override
+  State<CroSharingApp> createState() => _CroSharingAppState();
+}
+
+class _CroSharingAppState extends State<CroSharingApp> {
+  CoreClient? _core;
+  GoDiscoveryProvider? _goProvider;
+  DiscoveryRepository? _repository;
+  String? _coreError;
+  late final String _deviceName;
+
+  @override
+  void initState() {
+    super.initState();
+    _deviceName = _defaultDeviceName();
+    _setup();
+  }
+
+  void _setup() {
+    try {
+      final core = widget.coreClient ?? CroSharingBridge();
+      _core = core;
+      final rc = core.init(deviceName: _deviceName);
+      if (rc != 0) {
+        _coreError = 'Failed to initialize CroSharing core (rc=$rc).';
+        return;
+      }
+
+      final goProvider = GoDiscoveryProvider(core);
+      _goProvider = goProvider;
+      _repository = DiscoveryRepository(
+        core: core,
+        providers: [goProvider],
+      )..start();
+    } catch (e) {
+      _coreError = 'Could not load CroSharing core: $e';
+    }
+  }
+
+  String _defaultDeviceName() {
+    try {
+      final host = Platform.localHostname;
+      if (host.isNotEmpty) return host;
+    } catch (_) {}
+    return 'CroSharing Device';
+  }
+
+  @override
+  void dispose() {
+    _repository?.dispose();
+    // Only dispose the core if we created it ourselves.
+    if (widget.coreClient == null) {
+      _core?.dispose();
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,109 +90,11 @@ class CroSharingApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: BridgeCheckScreen(bridge: bridge),
-    );
-  }
-}
-
-class BridgeCheckScreen extends StatefulWidget {
-  const BridgeCheckScreen({super.key, this.bridge});
-
-  final CroSharingBridge? bridge;
-
-  @override
-  State<BridgeCheckScreen> createState() => _BridgeCheckScreenState();
-}
-
-class _BridgeCheckScreenState extends State<BridgeCheckScreen> {
-  CroSharingBridge? _bridge;
-  StreamSubscription<Map<String, dynamic>>? _sub;
-  String _status = 'Initializing core...';
-  String _versionInfo = '';
-  final List<String> _events = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _initCore();
-  }
-
-  void _initCore() {
-    try {
-      final b = widget.bridge ?? CroSharingBridge();
-      _bridge = b;
-      _sub = b.events.listen((event) {
-        if (!mounted) return;
-        setState(() {
-          _events.insert(0, event.toString());
-        });
-      });
-
-      final rc = b.init(deviceName: 'CroSharing F0');
-      final ver = b.call('version');
-      final ping = b.call('ping');
-
-      setState(() {
-        _status = rc == 0 ? 'Core connected (rc=0)' : 'Init failed (rc=$rc)';
-        _versionInfo = 'version: $ver\nping: $ping';
-      });
-    } catch (e) {
-      setState(() {
-        _status = 'Core not loaded: $e';
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    if (widget.bridge == null) {
-      _bridge?.dispose();
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('CroSharing — F0 Bridge Check')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_status, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            if (_versionInfo.isNotEmpty)
-              SelectableText(
-                _versionInfo,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-              ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: _bridge == null
-                  ? null
-                  : () {
-                      _bridge!.call('emit_test_event', {
-                        'ts': DateTime.now().toIso8601String(),
-                      });
-                    },
-              child: const Text('Emit test event from Go'),
-            ),
-            const SizedBox(height: 16),
-            Text('Events from Go:', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _events.length,
-                itemBuilder: (context, index) => Text(
-                  _events[index],
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-              ),
-            ),
-          ],
-        ),
+      home: HomeScreen(
+        deviceName: _deviceName,
+        repository: _repository,
+        onAddManualPeer: _goProvider?.addManualPeer,
+        coreError: _coreError,
       ),
     );
   }

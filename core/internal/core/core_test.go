@@ -35,36 +35,55 @@ func TestInitCallShutdown(t *testing.T) {
 		t.Fatalf("second init: %v", err)
 	}
 
-	var pingResp Response
-	if err := json.Unmarshal([]byte(eng.Call(`{"method":"ping"}`)), &pingResp); err != nil {
-		t.Fatalf("unmarshal ping: %v", err)
+	var resp Response
+	if err := json.Unmarshal([]byte(eng.Call(`{"method":"get_local_ips"}`)), &resp); err != nil {
+		t.Fatalf("unmarshal ips: %v", err)
 	}
-	if !pingResp.OK {
-		t.Fatalf("expected ping OK, got error: %s", pingResp.Error)
+	if !resp.OK {
+		t.Fatalf("expected get_local_ips OK, got: %s", resp.Error)
 	}
 
-	if err := json.Unmarshal([]byte(eng.Call(`{"method":"emit_test_event","params":{"n":42}}`)), &pingResp); err != nil {
-		t.Fatalf("unmarshal emit: %v", err)
+	// Visibility validation + manual peer event.
+	if err := json.Unmarshal([]byte(eng.Call(`{"method":"set_visibility","params":{"visibility":"bad"}}`)), &resp); err != nil {
+		t.Fatalf("unmarshal vis: %v", err)
 	}
-	if !pingResp.OK {
-		t.Fatalf("expected emit OK")
+	if resp.OK {
+		t.Fatalf("expected invalid visibility to fail")
+	}
+
+	if err := json.Unmarshal([]byte(eng.Call(`{"method":"add_manual_peer","params":{"ip":"192.168.1.99","port":47771,"name":"Test PC"}}`)), &resp); err != nil {
+		t.Fatalf("unmarshal manual peer: %v", err)
+	}
+	if !resp.OK {
+		t.Fatalf("expected manual peer OK, got: %s", resp.Error)
 	}
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		count := len(events)
+		hasPeer := false
+		for _, ev := range events {
+			if ev.Type == "peer_found" {
+				hasPeer = true
+			}
+		}
 		mu.Unlock()
-		if count >= 3 {
+		if hasPeer {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
-	if len(events) < 3 {
-		t.Fatalf("expected >= 3 events (2 core_ready + 1 test_event), got %d", len(events))
+	found := false
+	for _, ev := range events {
+		if ev.Type == "peer_found" {
+			found = true
+		}
+	}
+	mu.Unlock()
+	if !found {
+		t.Fatalf("expected peer_found event from add_manual_peer")
 	}
 
 	eng.Shutdown()

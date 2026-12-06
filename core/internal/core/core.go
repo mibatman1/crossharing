@@ -1,19 +1,38 @@
 package core
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"runtime"
 	"sync"
+
+	"github.com/mibatman1/crossharing/core/discovery"
+	"github.com/mibatman1/crossharing/core/netif"
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.1.0-f0"
+const Version = "0.2.0-f1"
+
+// Visibility controls who can see this device on the local network.
+type Visibility string
+
+const (
+	VisibilityEveryone Visibility = "everyone"
+	VisibilityTrusted  Visibility = "trusted"
+	VisibilityHidden   Visibility = "hidden"
+)
 
 // Config holds initialization parameters passed from the host app.
 type Config struct {
 	DataDir    string `json:"data_dir"`
+	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
+	DeviceType string `json:"device_type"`
+	ListenPort int    `json:"listen_port"`
 }
 
 // Request represents a JSON-RPC style call to cs_call.
@@ -35,17 +54,23 @@ type Event struct {
 	Payload any    `json:"payload,omitempty"`
 }
 
-// Engine is the top-level Go core controller.
+// Engine is the top-level Go core controller (Facade pattern).
 type Engine struct {
-	mu      sync.RWMutex
-	inited  bool
-	config  Config
-	emitFn  func(Event)
+	mu         sync.RWMutex
+	inited     bool
+	config     Config
+	visibility Visibility
+	emitFn     func(Event)
+	multicast  *discovery.MulticastService
+	addrLister netif.AddressLister
 }
 
 // NewEngine creates a new Engine instance.
 func NewEngine() *Engine {
-	return &Engine{}
+	return &Engine{
+		visibility: VisibilityEveryone,
+		addrLister: netif.OSAddressLister{},
+	}
 }
 
 // SetEmitter sets the callback used to send events to the host app.
@@ -53,6 +78,25 @@ func (e *Engine) SetEmitter(fn func(Event)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.emitFn = fn
+}
+
+// OnPeerSeen implements discovery.PeerObserver.
+func (e *Engine) OnPeerSeen(peer discovery.Peer) {
+	e.emit("peer_found", peer)
+}
+
+// OnPeerLost implements discovery.PeerObserver.
+func (e *Engine) OnPeerLost(deviceID string) {
+	e.emit("peer_lost", map[string]any{"device_id": deviceID})
+}
+
+func (e *Engine) emit(eventType string, payload any) {
+	e.mu.RLock()
+	fn := e.emitFn
+	e.mu.RUnlock()
+	if fn != nil {
+		fn(Event{Type: eventType, Payload: payload})
+	}
 }
 
 // Init initializes or re-initializes the engine idempotently.
@@ -66,30 +110,44 @@ func (e *Engine) Init(configJSON string) error {
 	if cfg.DeviceName == "" {
 		cfg.DeviceName = "CroSharing Device"
 	}
+	if cfg.DeviceType == "" {
+		cfg.DeviceType = defaultDeviceType()
+	}
+	if cfg.DeviceID == "" {
+		cfg.DeviceID = randomID()
+	}
+	if cfg.ListenPort <= 0 {
+		cfg.ListenPort = 47771
+	}
 
 	e.mu.Lock()
+	if e.multicast != nil {
+		e.multicast.Stop()
+		e.multicast = nil
+	}
 	e.config = cfg
 	e.inited = true
-	emit := e.emitFn
 	e.mu.Unlock()
 
-	if emit != nil {
-		emit(Event{
-			Type: "core_ready",
-			Payload: map[string]any{
-				"version":     Version,
-				"device_name": cfg.DeviceName,
-				"go_os":       runtime.GOOS,
-				"go_arch":     runtime.GOARCH,
-			},
-		})
-	}
+	e.emit("core_ready", map[string]any{
+		"version":     Version,
+		"device_id":   cfg.DeviceID,
+		"device_name": cfg.DeviceName,
+		"device_type": cfg.DeviceType,
+		"listen_port": cfg.ListenPort,
+		"go_os":       runtime.GOOS,
+		"go_arch":     runtime.GOARCH,
+	})
 	return nil
 }
 
-// Shutdown cleanly stops the engine.
+// Shutdown cleanly stops discovery and resets the engine.
 func (e *Engine) Shutdown() {
 	e.mu.Lock()
+	if e.multicast != nil {
+		e.multicast.Stop()
+		e.multicast = nil
+	}
 	e.inited = false
 	e.mu.Unlock()
 }
@@ -104,7 +162,8 @@ func (e *Engine) Call(requestJSON string) string {
 	e.mu.RLock()
 	inited := e.inited
 	cfg := e.config
-	emit := e.emitFn
+	vis := e.visibility
+	lister := e.addrLister
 	e.mu.RUnlock()
 
 	if !inited && req.Method != "version" {
@@ -127,10 +186,102 @@ func (e *Engine) Call(requestJSON string) string {
 			OK: true,
 			Result: map[string]any{
 				"pong":        true,
+				"device_id":   cfg.DeviceID,
 				"device_name": cfg.DeviceName,
-				"data_dir":    cfg.DataDir,
+				"visibility":  vis,
 			},
 		})
+	case "get_local_ips":
+		ips, err := netif.LocalIPs(lister)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"ips": ips}})
+	case "start_discovery":
+		var p struct {
+			EnableMulticast *bool `json:"enable_multicast"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		// iOS blocks raw multicast without a special Apple entitlement, so
+		// callers can pass enable_multicast=false and rely on Bonjour + QR/IP.
+		useMulticast := p.EnableMulticast == nil || *p.EnableMulticast
+		if useMulticast && vis != VisibilityHidden {
+			svc := discovery.NewMulticastService(discovery.AnnouncePacket{
+				V:        1,
+				DeviceID: cfg.DeviceID,
+				Name:     cfg.DeviceName,
+				Type:     cfg.DeviceType,
+				Port:     cfg.ListenPort,
+			}, e)
+			if err := svc.Start(context.Background()); err != nil {
+				return marshalResp(Response{OK: false, Error: fmt.Sprintf("multicast start: %v", err)})
+			}
+			e.mu.Lock()
+			if e.multicast != nil {
+				e.multicast.Stop()
+			}
+			e.multicast = svc
+			e.mu.Unlock()
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"multicast": useMulticast && vis != VisibilityHidden}})
+	case "stop_discovery":
+		e.mu.Lock()
+		if e.multicast != nil {
+			e.multicast.Stop()
+			e.multicast = nil
+		}
+		e.mu.Unlock()
+		return marshalResp(Response{OK: true, Result: map[string]any{"stopped": true}})
+	case "set_visibility":
+		var p struct {
+			Visibility Visibility `json:"visibility"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid visibility params"})
+		}
+		switch p.Visibility {
+		case VisibilityEveryone, VisibilityTrusted, VisibilityHidden:
+		default:
+			return marshalResp(Response{OK: false, Error: fmt.Sprintf("unknown visibility: %s", p.Visibility)})
+		}
+		e.mu.Lock()
+		e.visibility = p.Visibility
+		if p.Visibility == VisibilityHidden && e.multicast != nil {
+			e.multicast.Stop()
+			e.multicast = nil
+		}
+		e.mu.Unlock()
+		return marshalResp(Response{OK: true, Result: map[string]any{"visibility": p.Visibility}})
+	case "add_manual_peer":
+		var p struct {
+			IP   string `json:"ip"`
+			Port int    `json:"port"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid manual peer params"})
+		}
+		if net.ParseIP(p.IP) == nil {
+			return marshalResp(Response{OK: false, Error: "invalid IP address"})
+		}
+		if p.Port <= 0 || p.Port > 65535 {
+			p.Port = 47771
+		}
+		if p.Name == "" {
+			p.Name = p.IP
+		}
+		peer := discovery.Peer{
+			DeviceID: fmt.Sprintf("manual-%s-%d", p.IP, p.Port),
+			Name:     p.Name,
+			Type:     "unknown",
+			IP:       p.IP,
+			Port:     p.Port,
+			Source:   "manual",
+		}
+		go e.OnPeerSeen(peer)
+		return marshalResp(Response{OK: true, Result: peer})
 	case "emit_test_event":
 		var p map[string]any
 		if len(req.Params) > 0 {
@@ -139,13 +290,26 @@ func (e *Engine) Call(requestJSON string) string {
 		if p == nil {
 			p = map[string]any{"message": "hello from Go"}
 		}
-		if emit != nil {
-			go emit(Event{Type: "test_event", Payload: p})
-		}
-		return marshalResp(Response{OK: true, Result: map[string]any{"emitted": emit != nil}})
+		go e.emit("test_event", p)
+		return marshalResp(Response{OK: true, Result: map[string]any{"emitted": true}})
 	default:
 		return marshalResp(Response{OK: false, Error: fmt.Sprintf("unknown method: %s", req.Method)})
 	}
+}
+
+func defaultDeviceType() string {
+	switch runtime.GOOS {
+	case "ios", "android":
+		return "phone"
+	default:
+		return "laptop"
+	}
+}
+
+func randomID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func marshalResp(r Response) string {
