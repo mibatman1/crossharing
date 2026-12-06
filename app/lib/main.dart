@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'core_bridge/core_client.dart';
 import 'core_bridge/crosharing_bridge.dart';
+import 'discovery/bonsoir_discovery_provider.dart';
+import 'discovery/discovery_provider.dart';
 import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
 import 'ui/home_screen.dart';
@@ -48,9 +50,26 @@ class _CroSharingAppState extends State<CroSharingApp> {
 
       final goProvider = GoDiscoveryProvider(core);
       _goProvider = goProvider;
+
+      final providers = <DiscoveryProvider>[goProvider];
+      // Add native Bonjour/NSD/DNS-SD discovery when running the real app.
+      if (widget.coreClient == null) {
+        final ping = core.call('ping');
+        final result = ping['result'];
+        final deviceId = (result is Map ? result['device_id'] : null) as String? ?? '';
+        providers.add(
+          BonsoirDiscoveryProvider(
+            deviceId: deviceId,
+            deviceName: _deviceName,
+            deviceType: Platform.isIOS || Platform.isAndroid ? 'phone' : 'laptop',
+            port: 47771,
+          ),
+        );
+      }
+
       _repository = DiscoveryRepository(
         core: core,
-        providers: [goProvider],
+        providers: providers,
       )..start();
     } catch (e) {
       _coreError = 'Could not load CroSharing core: $e';
@@ -60,9 +79,12 @@ class _CroSharingAppState extends State<CroSharingApp> {
   String _defaultDeviceName() {
     try {
       final host = Platform.localHostname;
-      if (host.isNotEmpty) return host;
+      if (host.isNotEmpty) {
+        if (Platform.isIOS) return 'iPhone ($host)';
+        return host;
+      }
     } catch (_) {}
-    return 'CroSharing Device';
+    return Platform.isIOS ? 'iPhone' : 'CroSharing Device';
   }
 
   @override

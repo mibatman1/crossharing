@@ -28,5 +28,11 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>CroSharing uses the local network to find nearby devices and transfer files directly over Wi-Fi.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_crosharing._udp</string>
+	</array>
 </dict>
 </plist>
