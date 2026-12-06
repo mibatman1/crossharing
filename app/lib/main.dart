@@ -44,9 +44,14 @@ class _CroSharingAppState extends State<CroSharingApp> {
   Future<void> _setup() async {
     try {
       final saveDir = await _resolveSaveDir();
+      final dataDir = await _resolveDataDir();
       final core = widget.coreClient ?? CroSharingBridge();
       _core = core;
-      final rc = core.init(deviceName: _deviceName, saveDir: saveDir);
+      final rc = core.init(
+        dataDir: dataDir,
+        saveDir: saveDir,
+        deviceName: _deviceName,
+      );
       if (rc != 0) {
         if (mounted) {
           setState(() {
@@ -94,6 +99,17 @@ class _CroSharingAppState extends State<CroSharingApp> {
           _coreError = 'Could not load CroSharing core: $e';
         });
       }
+    }
+  }
+
+  Future<String> _resolveDataDir() async {
+    if (widget.coreClient != null) return '';
+    try {
+      final support = await getApplicationSupportDirectory();
+      await support.create(recursive: true);
+      return support.path;
+    } catch (_) {
+      return '';
     }
   }
 

@@ -22,6 +22,8 @@ const (
 	MaxControlMessageBytes = 4 << 20
 	// FileHeaderSize is 1B version + 16B transferId + 4B fileId + 4B startBlock.
 	FileHeaderSize = 25
+	// DefaultBlockSize is 4 MiB, the unit used for resume bitmaps and acks.
+	DefaultBlockSize uint32 = 4 << 20
 )
 
 // Control message types sent on stream 0.
@@ -30,9 +32,11 @@ const (
 	MsgOffer    = "OFFER"
 	MsgAccept   = "ACCEPT"
 	MsgDecline  = "DECLINE"
+	MsgBlockAck = "BLOCK_ACK"
 	MsgFileDone = "FILE_DONE"
 	MsgFileOK   = "FILE_OK"
 	MsgFileFail = "FILE_FAIL"
+	MsgCancel   = "CANCEL"
 )
 
 // Envelope wraps every CBOR control message on stream 0.
@@ -51,9 +55,12 @@ type Hello struct {
 
 // FileInfo describes one file inside an OFFER.
 type FileInfo struct {
-	FileID uint32 `cbor:"fid"`
-	Name   string `cbor:"name"`
-	Size   int64  `cbor:"size"`
+	FileID         uint32 `cbor:"fid"`
+	Name           string `cbor:"name"`
+	RelativePath   string `cbor:"rel,omitempty"` // e.g. "Photos/2026/img.jpg"
+	Size           int64  `cbor:"size"`
+	BlockSize      uint32 `cbor:"bs,omitempty"`
+	FirstBlockHash string `cbor:"fbh,omitempty"` // BLAKE3 of block 0 for resume matching
 }
 
 // Offer asks the receiver whether they want to accept the listed files.
@@ -64,16 +71,23 @@ type Offer struct {
 	TotalSize  int64      `cbor:"total"`
 }
 
-// Accept confirms which file IDs the receiver wants.
+// Accept confirms which file IDs the receiver wants and any already-saved block bitmaps.
 type Accept struct {
-	TransferID string   `cbor:"tid"`
-	FileIDs    []uint32 `cbor:"fids"`
+	TransferID string            `cbor:"tid"`
+	FileIDs    []uint32          `cbor:"fids"`
+	Resume     map[uint32][]byte `cbor:"resume,omitempty"`
 }
 
 // Decline rejects an incoming offer.
 type Decline struct {
 	TransferID string `cbor:"tid"`
 	Reason     string `cbor:"reason"`
+}
+
+// BlockAck tells the sender that one 4 MiB block was written safely to disk.
+type BlockAck struct {
+	FileID     uint32 `cbor:"fid"`
+	BlockIndex uint32 `cbor:"blk"`
 }
 
 // FileDone carries the sender's whole-file BLAKE3 hex digest.
@@ -86,6 +100,11 @@ type FileDone struct {
 type FileResult struct {
 	FileID uint32 `cbor:"fid"`
 	Reason string `cbor:"reason,omitempty"`
+}
+
+// TransferControl carries a CANCEL signal for a transfer.
+type TransferControl struct {
+	TransferID string `cbor:"tid"`
 }
 
 // WriteControl encodes a typed message as length-prefixed CBOR.
@@ -169,7 +188,6 @@ var windowsReserved = map[string]bool{
 
 // SanitizeFilename strips directory traversal, control chars, and OS-unsafe names.
 func SanitizeFilename(name string) string {
-	// Replace Windows backslashes too so filepath.Base works on every OS.
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = filepath.Base(name)
 
@@ -192,4 +210,27 @@ func SanitizeFilename(name string) string {
 		clean = "_" + clean
 	}
 	return clean
+}
+
+// SanitizeRelativePath cleans a folder-relative path (e.g. "Docs/2026/a.pdf")
+// so every segment is safe and nothing can escape the destination folder.
+func SanitizeRelativePath(rel string) string {
+	rel = strings.ReplaceAll(rel, "\\", "/")
+	parts := strings.Split(rel, "/")
+	var clean []string
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		// Strip Windows drive letters like "C:".
+		if len(part) == 2 && part[1] == ':' {
+			continue
+		}
+		clean = append(clean, SanitizeFilename(part))
+	}
+	if len(clean) == 0 {
+		return "file"
+	}
+	return filepath.Join(clean...)
 }

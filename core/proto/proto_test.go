@@ -60,4 +60,16 @@ func TestSanitizeFilename(t *testing.T) {
 			t.Errorf("SanitizeFilename(%q) = %q, want %q", in, got, want)
 		}
 	}
+
+	relCases := map[string]string{
+		"../../etc/passwd":         "etc/passwd",
+		`C:\Photos\2026\CON.jpg`:   "Photos/2026/_CON.jpg",
+		"folder/../sub/report.pdf": "folder/sub/report.pdf",
+		"":                         "file",
+	}
+	for in, want := range relCases {
+		if got := SanitizeRelativePath(in); got != want {
+			t.Errorf("SanitizeRelativePath(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
