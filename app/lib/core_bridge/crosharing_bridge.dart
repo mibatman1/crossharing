@@ -104,9 +104,10 @@ class CroSharingBridge implements CoreClient {
   }
 
   @override
-  int init({String dataDir = '', String deviceName = ''}) {
+  int init({String dataDir = '', String saveDir = '', String deviceName = ''}) {
     final payload = jsonEncode({
       'data_dir': dataDir,
+      'save_dir': saveDir,
       'device_name': deviceName,
     });
     final ptr = _toCString(payload);

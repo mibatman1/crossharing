@@ -6,7 +6,7 @@ abstract class CoreClient {
   Stream<Map<String, dynamic>> get events;
 
   /// Starts or restarts the core. Returns 0 when everything is OK.
-  int init({String dataDir = '', String deviceName = ''});
+  int init({String dataDir = '', String saveDir = '', String deviceName = ''});
 
   /// Sends a command to the core and waits for its immediate JSON reply.
   Map<String, dynamic> call(String method, [Map<String, dynamic>? params]);

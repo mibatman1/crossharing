@@ -11,11 +11,13 @@ import (
 	"sync"
 
 	"github.com/mibatman1/crossharing/core/discovery"
+	"github.com/mibatman1/crossharing/core/engine"
 	"github.com/mibatman1/crossharing/core/netif"
+	"github.com/mibatman1/crossharing/core/transport"
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.2.0-f1"
+const Version = "0.3.0-f2"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -29,6 +31,7 @@ const (
 // Config holds initialization parameters passed from the host app.
 type Config struct {
 	DataDir    string `json:"data_dir"`
+	SaveDir    string `json:"save_dir"`
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	DeviceType string `json:"device_type"`
@@ -61,6 +64,8 @@ type Engine struct {
 	config     Config
 	visibility Visibility
 	emitFn     func(Event)
+	identity   *transport.Identity
+	transfer   *engine.TransferEngine
 	multicast  *discovery.MulticastService
 	addrLister netif.AddressLister
 }
@@ -88,6 +93,11 @@ func (e *Engine) OnPeerSeen(peer discovery.Peer) {
 // OnPeerLost implements discovery.PeerObserver.
 func (e *Engine) OnPeerLost(deviceID string) {
 	e.emit("peer_lost", map[string]any{"device_id": deviceID})
+}
+
+// OnTransferEvent implements engine.EventSink.
+func (e *Engine) OnTransferEvent(eventType string, payload any) {
+	e.emit(eventType, payload)
 }
 
 func (e *Engine) emit(eventType string, payload any) {
@@ -125,7 +135,37 @@ func (e *Engine) Init(configJSON string) error {
 		e.multicast.Stop()
 		e.multicast = nil
 	}
+	if e.transfer != nil {
+		e.transfer.Stop()
+		e.transfer = nil
+	}
+	if e.identity == nil {
+		id, err := transport.NewIdentity()
+		if err != nil {
+			e.mu.Unlock()
+			return fmt.Errorf("create identity: %w", err)
+		}
+		e.identity = id
+	}
+	id := e.identity
+	e.mu.Unlock()
+
+	te := engine.NewTransferEngine(engine.Config{
+		DeviceID:   cfg.DeviceID,
+		DeviceName: cfg.DeviceName,
+		DeviceType: cfg.DeviceType,
+		SaveDir:    cfg.SaveDir,
+	}, id, e)
+
+	actualPort, err := te.Start(context.Background(), cfg.ListenPort)
+	if err != nil {
+		return fmt.Errorf("start transfer listener: %w", err)
+	}
+	cfg.ListenPort = actualPort
+
+	e.mu.Lock()
 	e.config = cfg
+	e.transfer = te
 	e.inited = true
 	e.mu.Unlock()
 
@@ -135,18 +175,23 @@ func (e *Engine) Init(configJSON string) error {
 		"device_name": cfg.DeviceName,
 		"device_type": cfg.DeviceType,
 		"listen_port": cfg.ListenPort,
+		"fingerprint": id.Fingerprint,
 		"go_os":       runtime.GOOS,
 		"go_arch":     runtime.GOARCH,
 	})
 	return nil
 }
 
-// Shutdown cleanly stops discovery and resets the engine.
+// Shutdown cleanly stops transfer & discovery and resets the engine.
 func (e *Engine) Shutdown() {
 	e.mu.Lock()
 	if e.multicast != nil {
 		e.multicast.Stop()
 		e.multicast = nil
+	}
+	if e.transfer != nil {
+		e.transfer.Stop()
+		e.transfer = nil
 	}
 	e.inited = false
 	e.mu.Unlock()
@@ -164,6 +209,8 @@ func (e *Engine) Call(requestJSON string) string {
 	cfg := e.config
 	vis := e.visibility
 	lister := e.addrLister
+	id := e.identity
+	te := e.transfer
 	e.mu.RUnlock()
 
 	if !inited && req.Method != "version" {
@@ -182,12 +229,18 @@ func (e *Engine) Call(requestJSON string) string {
 			},
 		})
 	case "ping":
+		fp := ""
+		if id != nil {
+			fp = id.Fingerprint
+		}
 		return marshalResp(Response{
 			OK: true,
 			Result: map[string]any{
 				"pong":        true,
 				"device_id":   cfg.DeviceID,
 				"device_name": cfg.DeviceName,
+				"listen_port": cfg.ListenPort,
+				"fingerprint": fp,
 				"visibility":  vis,
 			},
 		})
@@ -204,8 +257,6 @@ func (e *Engine) Call(requestJSON string) string {
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &p)
 		}
-		// iOS blocks raw multicast without a special Apple entitlement, so
-		// callers can pass enable_multicast=false and rely on Bonjour + QR/IP.
 		useMulticast := p.EnableMulticast == nil || *p.EnableMulticast
 		if useMulticast && vis != VisibilityHidden {
 			svc := discovery.NewMulticastService(discovery.AnnouncePacket{
@@ -282,6 +333,42 @@ func (e *Engine) Call(requestJSON string) string {
 		}
 		go e.OnPeerSeen(peer)
 		return marshalResp(Response{OK: true, Result: peer})
+	case "send_file":
+		var p struct {
+			IP       string `json:"ip"`
+			Port     int    `json:"port"`
+			FilePath string `json:"file_path"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid send_file params"})
+		}
+		if te == nil {
+			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
+		}
+		tid, err := te.SendFile(context.Background(), p.IP, p.Port, p.FilePath)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"transfer_id": tid}})
+	case "respond_transfer":
+		var p struct {
+			TransferID string `json:"transfer_id"`
+			Accept     bool   `json:"accept"`
+			SaveDir    string `json:"save_dir"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid respond_transfer params"})
+		}
+		if te == nil {
+			return marshalResp(Response{OK: false, Error: "transfer engine not running"})
+		}
+		if p.SaveDir != "" {
+			te.SetSaveDir(p.SaveDir)
+		}
+		if err := te.RespondTransfer(p.TransferID, p.Accept); err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"accepted": p.Accept}})
 	case "emit_test_event":
 		var p map[string]any
 		if len(req.Params) > 0 {

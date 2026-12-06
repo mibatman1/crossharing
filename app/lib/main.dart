@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge/core_client.dart';
 import 'core_bridge/crosharing_bridge.dart';
@@ -8,6 +9,7 @@ import 'discovery/bonsoir_discovery_provider.dart';
 import 'discovery/discovery_provider.dart';
 import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
+import 'transfer/transfer_repository.dart';
 import 'ui/home_screen.dart';
 
 void main() {
@@ -28,6 +30,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
   CoreClient? _core;
   GoDiscoveryProvider? _goProvider;
   DiscoveryRepository? _repository;
+  TransferRepository? _transferRepository;
   String? _coreError;
   late final String _deviceName;
 
@@ -38,41 +41,77 @@ class _CroSharingAppState extends State<CroSharingApp> {
     _setup();
   }
 
-  void _setup() {
+  Future<void> _setup() async {
     try {
+      final saveDir = await _resolveSaveDir();
       final core = widget.coreClient ?? CroSharingBridge();
       _core = core;
-      final rc = core.init(deviceName: _deviceName);
+      final rc = core.init(deviceName: _deviceName, saveDir: saveDir);
       if (rc != 0) {
-        _coreError = 'Failed to initialize CroSharing core (rc=$rc).';
+        if (mounted) {
+          setState(() {
+            _coreError = 'Failed to initialize CroSharing core (rc=$rc).';
+          });
+        }
         return;
       }
 
       final goProvider = GoDiscoveryProvider(core);
       _goProvider = goProvider;
+      final transferRepo = TransferRepository(core);
+      _transferRepository = transferRepo;
 
       final providers = <DiscoveryProvider>[goProvider];
       // Add native Bonjour/NSD/DNS-SD discovery when running the real app.
       if (widget.coreClient == null) {
         final ping = core.call('ping');
         final result = ping['result'];
-        final deviceId = (result is Map ? result['device_id'] : null) as String? ?? '';
+        final deviceId =
+            (result is Map ? result['device_id'] : null) as String? ?? '';
+        final listenPort =
+            (result is Map ? result['listen_port'] as num? : null)?.toInt() ??
+                47771;
         providers.add(
           BonsoirDiscoveryProvider(
             deviceId: deviceId,
             deviceName: _deviceName,
-            deviceType: Platform.isIOS || Platform.isAndroid ? 'phone' : 'laptop',
-            port: 47771,
+            deviceType:
+                Platform.isIOS || Platform.isAndroid ? 'phone' : 'laptop',
+            port: listenPort,
           ),
         );
       }
 
-      _repository = DiscoveryRepository(
-        core: core,
-        providers: providers,
-      )..start();
+      final repo = DiscoveryRepository(core: core, providers: providers);
+      _repository = repo;
+      await repo.start();
+      if (mounted) {
+        setState(() {});
+      }
     } catch (e) {
-      _coreError = 'Could not load CroSharing core: $e';
+      if (mounted) {
+        setState(() {
+          _coreError = 'Could not load CroSharing core: $e';
+        });
+      }
+    }
+  }
+
+  Future<String> _resolveSaveDir() async {
+    if (widget.coreClient != null) return '';
+    try {
+      if (Platform.isIOS) {
+        final docs = await getApplicationDocumentsDirectory();
+        return docs.path;
+      }
+      final downloads = await getDownloadsDirectory();
+      if (downloads != null) {
+        return '${downloads.path}${Platform.pathSeparator}CroSharing';
+      }
+      final docs = await getApplicationDocumentsDirectory();
+      return '${docs.path}${Platform.pathSeparator}CroSharing';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -89,8 +128,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
 
   @override
   void dispose() {
+    _transferRepository?.dispose();
     _repository?.dispose();
-    // Only dispose the core if we created it ourselves.
     if (widget.coreClient == null) {
       _core?.dispose();
     }
@@ -115,6 +154,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
       home: HomeScreen(
         deviceName: _deviceName,
         repository: _repository,
+        transferRepository: _transferRepository,
         onAddManualPeer: _goProvider?.addManualPeer,
         coreError: _coreError,
       ),

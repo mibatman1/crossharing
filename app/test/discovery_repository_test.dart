@@ -15,7 +15,7 @@ class _FakeCoreClient implements CoreClient {
   Stream<Map<String, dynamic>> get events => _events.stream;
 
   @override
-  int init({String dataDir = '', String deviceName = ''}) => 0;
+  int init({String dataDir = '', String saveDir = '', String deviceName = ''}) => 0;
 
   @override
   Map<String, dynamic> call(String method, [Map<String, dynamic>? params]) {

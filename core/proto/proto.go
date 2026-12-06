@@ -1,0 +1,195 @@
+// Package proto defines the wire messages and binary framing for crosharing/1.
+// Everything here is plain data and framing so Go and future Rust cores match.
+package proto
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"github.com/fxamacker/cbor/v2"
+)
+
+const (
+	// ALPN identifies the CroSharing protocol during the TLS 1.3 handshake.
+	ALPN = "crosharing/1"
+	// ProtocolVersion is exchanged in HELLO so incompatible peers get a clear error.
+	ProtocolVersion = "1.0.0"
+	// MaxControlMessageBytes caps control frames at 4 MiB to stop memory abuse.
+	MaxControlMessageBytes = 4 << 20
+	// FileHeaderSize is 1B version + 16B transferId + 4B fileId + 4B startBlock.
+	FileHeaderSize = 25
+)
+
+// Control message types sent on stream 0.
+const (
+	MsgHello    = "HELLO"
+	MsgOffer    = "OFFER"
+	MsgAccept   = "ACCEPT"
+	MsgDecline  = "DECLINE"
+	MsgFileDone = "FILE_DONE"
+	MsgFileOK   = "FILE_OK"
+	MsgFileFail = "FILE_FAIL"
+)
+
+// Envelope wraps every CBOR control message on stream 0.
+type Envelope struct {
+	Type    string          `cbor:"t"`
+	Payload cbor.RawMessage `cbor:"p,omitempty"`
+}
+
+// Hello introduces the peer's protocol version and friendly name.
+type Hello struct {
+	ProtocolVersion string `cbor:"v"`
+	DeviceID        string `cbor:"id"`
+	DeviceName      string `cbor:"name"`
+	DeviceType      string `cbor:"type"`
+}
+
+// FileInfo describes one file inside an OFFER.
+type FileInfo struct {
+	FileID uint32 `cbor:"fid"`
+	Name   string `cbor:"name"`
+	Size   int64  `cbor:"size"`
+}
+
+// Offer asks the receiver whether they want to accept the listed files.
+type Offer struct {
+	TransferID string     `cbor:"tid"`
+	Kind       string     `cbor:"kind"` // "files" | "text"
+	Files      []FileInfo `cbor:"files"`
+	TotalSize  int64      `cbor:"total"`
+}
+
+// Accept confirms which file IDs the receiver wants.
+type Accept struct {
+	TransferID string   `cbor:"tid"`
+	FileIDs    []uint32 `cbor:"fids"`
+}
+
+// Decline rejects an incoming offer.
+type Decline struct {
+	TransferID string `cbor:"tid"`
+	Reason     string `cbor:"reason"`
+}
+
+// FileDone carries the sender's whole-file BLAKE3 hex digest.
+type FileDone struct {
+	FileID uint32 `cbor:"fid"`
+	Blake3 string `cbor:"blake3"`
+}
+
+// FileResult reports whether the receiver's hash check succeeded or failed.
+type FileResult struct {
+	FileID uint32 `cbor:"fid"`
+	Reason string `cbor:"reason,omitempty"`
+}
+
+// WriteControl encodes a typed message as length-prefixed CBOR.
+func WriteControl(w io.Writer, msgType string, payload any) error {
+	var raw cbor.RawMessage
+	if payload != nil {
+		b, err := cbor.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("marshal payload: %w", err)
+		}
+		raw = b
+	}
+	frame, err := cbor.Marshal(Envelope{Type: msgType, Payload: raw})
+	if err != nil {
+		return fmt.Errorf("marshal envelope: %w", err)
+	}
+	if len(frame) > MaxControlMessageBytes {
+		return fmt.Errorf("control frame too large: %d", len(frame))
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(frame)))
+	if _, err := w.Write(lenBuf[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(frame)
+	return err
+}
+
+// ReadControl reads one length-prefixed CBOR message from stream 0.
+func ReadControl(r io.Reader) (Envelope, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return Envelope{}, err
+	}
+	size := binary.BigEndian.Uint32(lenBuf[:])
+	if size == 0 || size > MaxControlMessageBytes {
+		return Envelope{}, fmt.Errorf("invalid control frame size: %d", size)
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return Envelope{}, err
+	}
+	var env Envelope
+	if err := cbor.Unmarshal(buf, &env); err != nil {
+		return Envelope{}, fmt.Errorf("unmarshal envelope: %w", err)
+	}
+	return env, nil
+}
+
+// WriteFileHeader writes the 25-byte header at the start of a file stream.
+func WriteFileHeader(w io.Writer, transferID [16]byte, fileID, startBlock uint32) error {
+	var hdr [FileHeaderSize]byte
+	hdr[0] = 1
+	copy(hdr[1:17], transferID[:])
+	binary.BigEndian.PutUint32(hdr[17:21], fileID)
+	binary.BigEndian.PutUint32(hdr[21:25], startBlock)
+	_, err := w.Write(hdr[:])
+	return err
+}
+
+// ReadFileHeader parses the 25-byte header from a file stream.
+func ReadFileHeader(r io.Reader) (version uint8, transferID [16]byte, fileID, startBlock uint32, err error) {
+	var hdr [FileHeaderSize]byte
+	if _, err = io.ReadFull(r, hdr[:]); err != nil {
+		return 0, transferID, 0, 0, err
+	}
+	version = hdr[0]
+	copy(transferID[:], hdr[1:17])
+	fileID = binary.BigEndian.Uint32(hdr[17:21])
+	startBlock = binary.BigEndian.Uint32(hdr[21:25])
+	return version, transferID, fileID, startBlock, nil
+}
+
+var windowsReserved = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// SanitizeFilename strips directory traversal, control chars, and OS-unsafe names.
+func SanitizeFilename(name string) string {
+	// Replace Windows backslashes too so filepath.Base works on every OS.
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+
+	var b strings.Builder
+	for _, r := range name {
+		if unicode.IsControl(r) || r == '/' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
+			b.WriteByte('_')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.TrimSpace(b.String())
+	clean = strings.Trim(clean, ".")
+	if clean == "" || clean == "." || clean == ".." {
+		return "file"
+	}
+
+	upper := strings.ToUpper(strings.TrimSuffix(clean, filepath.Ext(clean)))
+	if windowsReserved[upper] {
+		clean = "_" + clean
+	}
+	return clean
+}

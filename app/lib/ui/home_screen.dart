@@ -1,7 +1,10 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../discovery/discovery_repository.dart';
 import '../discovery/peer.dart';
+import '../transfer/transfer_models.dart';
+import '../transfer/transfer_repository.dart';
 
 /// Callback used when the user adds a peer manually by IP address.
 typedef AddManualPeerFn = Map<String, dynamic> Function({
@@ -10,25 +13,130 @@ typedef AddManualPeerFn = Map<String, dynamic> Function({
   String name,
 });
 
-/// Main F1 screen: shows this device's status, visibility control,
-/// and all nearby CroSharing devices found on the local network.
-class HomeScreen extends StatelessWidget {
+/// Main screen: shows this device's status, nearby devices, active transfers,
+/// and prompts for incoming file offers with a 4-emoji SAS verification code.
+class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.deviceName,
     required this.repository,
+    required this.transferRepository,
     this.onAddManualPeer,
     this.coreError,
   });
 
   final String deviceName;
   final DiscoveryRepository? repository;
+  final TransferRepository? transferRepository;
   final AddManualPeerFn? onAddManualPeer;
   final String? coreError;
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  String? _shownDialogTransferId;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.transferRepository?.addListener(_checkIncomingOffer);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.transferRepository != widget.transferRepository) {
+      oldWidget.transferRepository?.removeListener(_checkIncomingOffer);
+      widget.transferRepository?.addListener(_checkIncomingOffer);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.transferRepository?.removeListener(_checkIncomingOffer);
+    super.dispose();
+  }
+
+  void _checkIncomingOffer() {
+    final incoming = widget.transferRepository?.nextIncoming;
+    if (incoming == null || incoming.transferId == _shownDialogTransferId) {
+      return;
+    }
+    _shownDialogTransferId = incoming.transferId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _showIncomingDialog(incoming);
+      }
+    });
+  }
+
+  Future<void> _showIncomingDialog(IncomingTransferRequest req) async {
+    final accept = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('${req.peerName} wants to send a file'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${req.fileName} (${formatBytes(req.fileSize)})'),
+            const SizedBox(height: 12),
+            if (req.sasEmojis.isNotEmpty) ...[
+              Text(
+                'Verification code (SAS):',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                req.sasEmojis,
+                style: const TextStyle(fontSize: 28, letterSpacing: 4),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Decline'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Accept'),
+          ),
+        ],
+      ),
+    );
+
+    _shownDialogTransferId = null;
+    widget.transferRepository?.respond(
+      transferId: req.transferId,
+      accept: accept ?? false,
+    );
+  }
+
+  Future<void> _pickAndSendFile(Peer peer) async {
+    final transferRepo = widget.transferRepository;
+    if (transferRepo == null) return;
+
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final path = files.first.path;
+    if (path == null || path.isEmpty) return;
+
+    final resp = transferRepo.sendFile(peer: peer, filePath: path);
+    if (mounted && resp['ok'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Send failed: ${resp['error']}')),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final repo = repository;
+    final repo = widget.repository;
     if (repo == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('CroSharing')),
@@ -36,7 +144,7 @@ class HomeScreen extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Text(
-              coreError ?? 'Core library is not loaded on this platform.',
+              widget.coreError ?? 'Initializing CroSharing...',
               textAlign: TextAlign.center,
             ),
           ),
@@ -44,10 +152,15 @@ class HomeScreen extends StatelessWidget {
       );
     }
 
+    final listenable = widget.transferRepository != null
+        ? Listenable.merge([repo, widget.transferRepository!])
+        : repo;
+
     return AnimatedBuilder(
-      animation: repo,
+      animation: listenable,
       builder: (context, _) {
         final peers = repo.peers;
+        final transfers = widget.transferRepository?.transfers ?? const [];
         return Scaffold(
           appBar: AppBar(
             title: const Text('CroSharing'),
@@ -57,7 +170,7 @@ class HomeScreen extends StatelessWidget {
                 icon: const Icon(Icons.refresh),
                 onPressed: repo.refreshLocalIps,
               ),
-              if (onAddManualPeer != null)
+              if (widget.onAddManualPeer != null)
                 IconButton(
                   tooltip: 'Connect by IP',
                   icon: const Icon(Icons.add_link),
@@ -69,7 +182,7 @@ class HomeScreen extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             children: [
               _ThisDeviceCard(
-                deviceName: deviceName,
+                deviceName: widget.deviceName,
                 localIps: repo.localIps,
                 visibility: repo.visibility,
                 onVisibilityChanged: repo.setVisibility,
@@ -100,7 +213,21 @@ class HomeScreen extends StatelessWidget {
                   ),
                 )
               else
-                ...peers.map((peer) => _PeerTile(peer: peer)),
+                ...peers.map(
+                  (peer) => _PeerTile(
+                    peer: peer,
+                    onTap: () => _pickAndSendFile(peer),
+                  ),
+                ),
+              if (transfers.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                Text(
+                  'Transfers (${transfers.length})',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                ...transfers.map((item) => _TransferTile(item: item)),
+              ],
             ],
           ),
         );
@@ -154,9 +281,9 @@ class HomeScreen extends StatelessWidget {
       ),
     );
 
-    if (submitted != true || onAddManualPeer == null) return;
+    if (submitted != true || widget.onAddManualPeer == null) return;
     final port = int.tryParse(portController.text.trim()) ?? 47771;
-    final resp = onAddManualPeer!(
+    final resp = widget.onAddManualPeer!(
       ip: ipController.text,
       port: port,
       name: nameController.text,
@@ -219,9 +346,10 @@ class _ThisDeviceCard extends StatelessWidget {
 }
 
 class _PeerTile extends StatelessWidget {
-  const _PeerTile({required this.peer});
+  const _PeerTile({required this.peer, required this.onTap});
 
   final Peer peer;
+  final VoidCallback onTap;
 
   IconData _iconForType(String type) {
     switch (type) {
@@ -243,16 +371,58 @@ class _PeerTile extends StatelessWidget {
         leading: Icon(_iconForType(peer.type)),
         title: Text(peer.name),
         subtitle: Text('${peer.ip}:${peer.port} • ${peer.source}'),
-        trailing: peer.isTrusted ? const Icon(Icons.verified_user) : null,
-        onTap: () {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Selected ${peer.name} (${peer.ip}:${peer.port}). File transfer comes in F2.',
-              ),
+        trailing: peer.isTrusted
+            ? const Icon(Icons.verified_user)
+            : const Icon(Icons.send),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _TransferTile extends StatelessWidget {
+  const _TransferTile({required this.item});
+
+  final TransferItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final isSend = item.direction == 'send';
+    final arrow = isSend ? 'To' : 'From';
+    final statusText = switch (item.status) {
+      TransferStatus.waitingAccept => 'Waiting for ${item.peerName} to accept... ${item.sasEmojis}',
+      TransferStatus.transferring =>
+        '${formatBytes(item.bytesDone)} / ${formatBytes(item.totalBytes)} ${item.sasEmojis}',
+      TransferStatus.complete => item.savedPath != null
+          ? 'Saved: ${item.savedPath}'
+          : 'Sent (${formatBytes(item.totalBytes)})',
+      TransferStatus.error => 'Failed: ${item.error}',
+    };
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(isSend ? Icons.upload_file : Icons.download),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${item.fileName} ($arrow ${item.peerName})',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+              ],
             ),
-          );
-        },
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: item.progress),
+            const SizedBox(height: 6),
+            Text(statusText, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
       ),
     );
   }
