@@ -31,7 +31,7 @@ void main() {
 
     final ver = bridge.call('version');
     expect(ver['ok'], isTrue);
-    expect(ver['result']['version'], '0.6.0-f5');
+    expect(ver['result']['version'], '0.7.0-f6');
 
     final ips = bridge.call('get_local_ips');
     expect(ips['ok'], isTrue);

@@ -6,6 +6,8 @@ import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
 import '../../pairing/pairing_models.dart';
 import '../../transfer/transfer_repository.dart';
+import '../../webshare/browser_share_repository.dart';
+import '../widgets/browser_share_card.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_state_card.dart';
 import '../widgets/section_header.dart';
@@ -18,11 +20,13 @@ class SendTab extends StatefulWidget {
     super.key,
     required this.discovery,
     required this.transfers,
+    this.browserShare,
     this.trustedDevices = const [],
   });
 
   final DiscoveryRepository discovery;
   final TransferRepository? transfers;
+  final BrowserShareRepository? browserShare;
   final List<TrustedDevice> trustedDevices;
 
   @override
@@ -32,11 +36,13 @@ class SendTab extends StatefulWidget {
 class _SendTabState extends State<SendTab> {
   final List<String> _stagedPaths = [];
   final TextEditingController _textCtrl = TextEditingController();
+  final TextEditingController _pinCtrl = TextEditingController();
   bool _textMode = false;
 
   @override
   void dispose() {
     _textCtrl.dispose();
+    _pinCtrl.dispose();
     super.dispose();
   }
 
@@ -212,10 +218,52 @@ class _SendTabState extends State<SendTab> {
                     ),
                   ),
                 ],
+                if (widget.browserShare != null && !_textMode && _stagedPaths.isNotEmpty) ...[
+                  const Divider(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _pinCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Optional PIN for browser link',
+                            hintText: 'e.g. 1234',
+                          ),
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.language_rounded, size: 16),
+                        label: const Text('Browser link'),
+                        onPressed: () {
+                          final resp = widget.browserShare!.start(
+                            mode: 'download',
+                            paths: List.of(_stagedPaths),
+                            pin: _pinCtrl.text,
+                          );
+                          if (resp['ok'] != true) {
+                            _notify('Browser share failed: ${resp['error']}');
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
         ),
+        if (widget.browserShare != null &&
+            widget.browserShare!.status.active &&
+            widget.browserShare!.status.mode == 'download') ...[
+          const SizedBox(height: 16),
+          BrowserShareCard(
+            status: widget.browserShare!.status,
+            onStop: widget.browserShare!.stop,
+          ),
+        ],
         const SizedBox(height: 24),
         SectionHeader(
           title: '2. Tap a recipient',

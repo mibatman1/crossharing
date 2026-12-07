@@ -13,6 +13,7 @@ import 'pairing/pairing_repository.dart';
 import 'transfer/transfer_repository.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme/app_theme.dart';
+import 'webshare/browser_share_repository.dart';
 
 void main() {
   runApp(const CroSharingApp());
@@ -34,6 +35,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
   DiscoveryRepository? _repository;
   TransferRepository? _transferRepository;
   PairingRepository? _pairingRepository;
+  BrowserShareRepository? _browserShareRepository;
   String? _coreError;
   String _saveDir = '';
   ThemeMode _themeMode = ThemeMode.system;
@@ -73,6 +75,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
       _transferRepository = transferRepo;
       final pairingRepo = PairingRepository(core)..load();
       _pairingRepository = pairingRepo;
+      final browserShareRepo = BrowserShareRepository(core);
+      _browserShareRepository = browserShareRepo;
 
       final providers = <DiscoveryProvider>[goProvider];
       // Add native Bonjour/NSD/DNS-SD discovery when running the real app.
@@ -152,6 +156,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
 
   @override
   void dispose() {
+    _browserShareRepository?.dispose();
     _pairingRepository?.dispose();
     _transferRepository?.dispose();
     _repository?.dispose();
@@ -175,6 +180,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
         discovery: _repository,
         transfers: _transferRepository,
         pairing: _pairingRepository,
+        browserShare: _browserShareRepository,
         themeMode: _themeMode,
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
         onAddManualPeer: _goProvider?.addManualPeer,

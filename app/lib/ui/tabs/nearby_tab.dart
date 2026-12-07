@@ -6,6 +6,8 @@ import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
 import '../../pairing/pairing_models.dart';
 import '../../transfer/transfer_repository.dart';
+import '../../webshare/browser_share_repository.dart';
+import '../widgets/browser_share_card.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_state_card.dart';
 import '../widgets/section_header.dart';
@@ -27,6 +29,7 @@ class NearbyTab extends StatelessWidget {
     required this.deviceName,
     required this.discovery,
     this.transfers,
+    this.browserShare,
     this.trustedDevices = const [],
     this.onAddManualPeer,
   });
@@ -34,6 +37,7 @@ class NearbyTab extends StatelessWidget {
   final String deviceName;
   final DiscoveryRepository discovery;
   final TransferRepository? transfers;
+  final BrowserShareRepository? browserShare;
   final List<TrustedDevice> trustedDevices;
   final AddManualPeerFn? onAddManualPeer;
 
@@ -54,6 +58,15 @@ class NearbyTab extends StatelessWidget {
           onVisibilityChanged: discovery.setVisibility,
           onRefreshIps: discovery.refreshLocalIps,
         ),
+        if (browserShare != null &&
+            browserShare!.status.active &&
+            browserShare!.status.mode == 'upload') ...[
+          const SizedBox(height: 16),
+          BrowserShareCard(
+            status: browserShare!.status,
+            onStop: browserShare!.stop,
+          ),
+        ],
         if (activeTransfers.isNotEmpty) ...[
           const SizedBox(height: 24),
           SectionHeader(
@@ -75,14 +88,39 @@ class NearbyTab extends StatelessWidget {
         SectionHeader(
           title: 'Nearby devices',
           count: peers.length,
-          trailing: onAddManualPeer != null
-              ? OutlinedButton.icon(
+        ),
+        if (browserShare != null || onAddManualPeer != null) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (browserShare != null)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.language_rounded, size: 16),
+                  label: const Text('Receive from browser'),
+                  onPressed: () {
+                    final resp = browserShare!.start(mode: 'upload');
+                    if (resp['ok'] != true && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Browser receive failed: ${resp['error']}',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                ),
+              if (onAddManualPeer != null)
+                OutlinedButton.icon(
                   icon: const Icon(Icons.add_link_rounded, size: 16),
                   label: const Text('Connect by IP'),
                   onPressed: () => _showManualIpDialog(context),
-                )
-              : null,
-        ),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 10),
         if (discovery.visibility == VisibilityMode.hidden)
           EmptyStateCard(

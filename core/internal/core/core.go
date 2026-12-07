@@ -18,10 +18,11 @@ import (
 	"github.com/mibatman1/crossharing/core/pairing"
 	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
+	"github.com/mibatman1/crossharing/core/webshare"
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.6.0-f5"
+const Version = "0.7.0-f6"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -72,6 +73,7 @@ type Engine struct {
 	store      store.Store
 	transfer   *engine.TransferEngine
 	pairing    *pairing.Manager
+	webshare   *webshare.Server
 	multicast  *discovery.MulticastService
 	addrLister netif.AddressLister
 }
@@ -103,6 +105,11 @@ func (e *Engine) OnPeerLost(deviceID string) {
 
 // OnTransferEvent implements engine.EventSink.
 func (e *Engine) OnTransferEvent(eventType string, payload any) {
+	e.emit(eventType, payload)
+}
+
+// OnWebShareEvent implements webshare.EventSink.
+func (e *Engine) OnWebShareEvent(eventType string, payload any) {
 	e.emit(eventType, payload)
 }
 
@@ -144,6 +151,10 @@ func (e *Engine) Init(configJSON string) error {
 	if e.transfer != nil {
 		e.transfer.Stop()
 		e.transfer = nil
+	}
+	if e.webshare != nil {
+		e.webshare.Stop()
+		e.webshare = nil
 	}
 	if e.store != nil {
 		_ = e.store.Close()
@@ -198,6 +209,7 @@ func (e *Engine) Init(configJSON string) error {
 	e.store = st
 	e.transfer = te
 	e.pairing = pm
+	e.webshare = webshare.NewServer(e)
 	e.inited = true
 	e.mu.Unlock()
 
@@ -225,6 +237,10 @@ func (e *Engine) Shutdown() {
 		e.transfer.Stop()
 		e.transfer = nil
 	}
+	if e.webshare != nil {
+		e.webshare.Stop()
+		e.webshare = nil
+	}
 	if e.store != nil {
 		_ = e.store.Close()
 		e.store = nil
@@ -249,6 +265,7 @@ func (e *Engine) Call(requestJSON string) string {
 	st := e.store
 	te := e.transfer
 	pm := e.pairing
+	ws := e.webshare
 	e.mu.RUnlock()
 
 	if !inited && req.Method != "version" {
@@ -529,6 +546,38 @@ func (e *Engine) Call(requestJSON string) string {
 			return marshalResp(Response{OK: false, Error: err.Error()})
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"removed": true}})
+	case "start_browser_share":
+		if ws == nil {
+			return marshalResp(Response{OK: false, Error: "webshare not ready"})
+		}
+		var p struct {
+			Mode  webshare.Mode `json:"mode"`
+			Paths []string      `json:"paths"`
+			PIN   string        `json:"pin"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid start_browser_share params"})
+		}
+		ips, _ := netif.LocalIPs(lister)
+		lanIP := "127.0.0.1"
+		if len(ips) > 0 {
+			lanIP = ips[0]
+		}
+		st, err := ws.Start(lanIP, p.Mode, p.Paths, cfg.SaveDir, p.PIN)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: st})
+	case "stop_browser_share":
+		if ws != nil {
+			ws.Stop()
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"stopped": true}})
+	case "browser_share_status":
+		if ws == nil {
+			return marshalResp(Response{OK: true, Result: webshare.Status{Active: false}})
+		}
+		return marshalResp(Response{OK: true, Result: ws.Status()})
 	case "respond_transfer":
 		var p struct {
 			TransferID string `json:"transfer_id"`

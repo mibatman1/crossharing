@@ -4,6 +4,7 @@ import '../discovery/discovery_repository.dart';
 import '../pairing/pairing_repository.dart';
 import '../transfer/transfer_models.dart';
 import '../transfer/transfer_repository.dart';
+import '../webshare/browser_share_repository.dart';
 import 'tabs/activity_tab.dart';
 import 'tabs/devices_tab.dart';
 import 'tabs/nearby_tab.dart';
@@ -22,6 +23,7 @@ class AppShell extends StatefulWidget {
     required this.discovery,
     required this.transfers,
     required this.pairing,
+    this.browserShare,
     required this.themeMode,
     required this.onThemeModeChanged,
     this.onAddManualPeer,
@@ -33,6 +35,7 @@ class AppShell extends StatefulWidget {
   final DiscoveryRepository? discovery;
   final TransferRepository? transfers;
   final PairingRepository? pairing;
+  final BrowserShareRepository? browserShare;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final AddManualPeerFn? onAddManualPeer;
@@ -179,6 +182,7 @@ class _AppShellState extends State<AppShell> {
       discovery,
       if (widget.transfers != null) widget.transfers!,
       if (widget.pairing != null) widget.pairing!,
+      if (widget.browserShare != null) widget.browserShare!,
     ];
 
     return AnimatedBuilder(
@@ -192,12 +196,14 @@ class _AppShellState extends State<AppShell> {
             deviceName: widget.deviceName,
             discovery: discovery,
             transfers: widget.transfers,
+            browserShare: widget.browserShare,
             trustedDevices: trusted,
             onAddManualPeer: widget.onAddManualPeer,
           ),
           SendTab(
             discovery: discovery,
             transfers: widget.transfers,
+            browserShare: widget.browserShare,
             trustedDevices: trusted,
           ),
           ActivityTab(transfers: widget.transfers),
