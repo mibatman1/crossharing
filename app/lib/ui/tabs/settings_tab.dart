@@ -1,0 +1,233 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../discovery/discovery_repository.dart';
+import '../../discovery/peer.dart';
+import '../widgets/section_header.dart';
+
+/// Clean settings tab: device identity & fingerprint, save folder,
+/// visibility preferences, and theme switcher (System / Light / Dark).
+class SettingsTab extends StatelessWidget {
+  const SettingsTab({
+    super.key,
+    required this.deviceName,
+    required this.fingerprint,
+    required this.saveDir,
+    required this.discovery,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
+
+  final String deviceName;
+  final String fingerprint;
+  final String saveDir;
+  final DiscoveryRepository discovery;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ips = discovery.localIps.isEmpty
+        ? 'No LAN IP detected'
+        : discovery.localIps.join(', ');
+
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const SectionHeader(title: 'This device'),
+        const SizedBox(height: 10),
+        Card(
+          child: Column(
+            children: [
+              _SettingRow(
+                icon: Icons.badge_outlined,
+                title: 'Device name',
+                subtitle: deviceName,
+              ),
+              const Divider(),
+              _SettingRow(
+                icon: Icons.fingerprint_rounded,
+                title: 'Identity fingerprint (Ed25519)',
+                subtitle: fingerprint.isEmpty ? 'Generating...' : fingerprint,
+                monospaceSubtitle: true,
+                trailing: fingerprint.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Copy fingerprint',
+                        icon: const Icon(Icons.copy_rounded, size: 17),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: fingerprint));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Fingerprint copied'),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              const Divider(),
+              _SettingRow(
+                icon: Icons.lan_outlined,
+                title: 'Local network addresses',
+                subtitle: ips,
+                monospaceSubtitle: true,
+                trailing: IconButton(
+                  tooltip: 'Refresh IPs',
+                  icon: const Icon(Icons.refresh_rounded, size: 17),
+                  onPressed: discovery.refreshLocalIps,
+                ),
+              ),
+              if (saveDir.isNotEmpty) ...[
+                const Divider(),
+                _SettingRow(
+                  icon: Icons.folder_open_rounded,
+                  title: 'Save folder',
+                  subtitle: saveDir,
+                  monospaceSubtitle: true,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        const SectionHeader(title: 'Network & privacy'),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Discovery visibility',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<VisibilityMode>(
+                    showSelectedIcon: false,
+                    segments: VisibilityMode.values
+                        .map(
+                          (m) => ButtonSegment(
+                            value: m,
+                            label: Text(
+                              m.label,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    selected: {discovery.visibility},
+                    onSelectionChanged: (s) {
+                      if (s.isNotEmpty) discovery.setVisibility(s.first);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        const SectionHeader(title: 'Appearance'),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Theme',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        icon: Icon(Icons.brightness_auto_rounded, size: 16),
+                        label: Text('System', style: TextStyle(fontSize: 12)),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        icon: Icon(Icons.light_mode_outlined, size: 16),
+                        label: Text('Light', style: TextStyle(fontSize: 12)),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        icon: Icon(Icons.dark_mode_outlined, size: 16),
+                        label: Text('Dark', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                    selected: {themeMode},
+                    onSelectionChanged: (s) {
+                      if (s.isNotEmpty) onThemeModeChanged(s.first);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.monospaceSubtitle = false,
+    this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool monospaceSubtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                SelectableText(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                    fontFamily: monospaceSubtitle ? 'monospace' : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (trailing != null) trailing!,
+        ],
+      ),
+    );
+  }
+}

@@ -11,7 +11,8 @@ import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
 import 'pairing/pairing_repository.dart';
 import 'transfer/transfer_repository.dart';
-import 'ui/home_screen.dart';
+import 'ui/app_shell.dart';
+import 'ui/theme/app_theme.dart';
 
 void main() {
   runApp(const CroSharingApp());
@@ -34,6 +35,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
   TransferRepository? _transferRepository;
   PairingRepository? _pairingRepository;
   String? _coreError;
+  String _saveDir = '';
+  ThemeMode _themeMode = ThemeMode.system;
   late final String _deviceName;
 
   @override
@@ -47,6 +50,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
     try {
       final saveDir = await _resolveSaveDir();
       final dataDir = await _resolveDataDir();
+      _saveDir = saveDir;
       final core = widget.coreClient ?? CroSharingBridge();
       _core = core;
       final rc = core.init(
@@ -161,22 +165,18 @@ class _CroSharingAppState extends State<CroSharingApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'CroSharing',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.indigo,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
-      home: HomeScreen(
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: _themeMode,
+      home: AppShell(
         deviceName: _deviceName,
-        repository: _repository,
-        transferRepository: _transferRepository,
-        pairingRepository: _pairingRepository,
+        saveDir: _saveDir,
+        discovery: _repository,
+        transfers: _transferRepository,
+        pairing: _pairingRepository,
+        themeMode: _themeMode,
+        onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
         onAddManualPeer: _goProvider?.addManualPeer,
         coreError: _coreError,
       ),

@@ -9,22 +9,39 @@ import '../core_bridge/core_client.dart';
 import '../discovery/peer.dart';
 import 'transfer_models.dart';
 
-/// Manages sending files, responding to incoming offers, and tracking
-/// live transfer progress from the Go core (Observer + Facade).
+/// Internal helper that smooths transfer speed (MB/s) using a moving average
+/// so the live speed & ETA readout doesn't jump wildly between chunks.
+class _SpeedSample {
+  _SpeedSample({required this.time, required this.bytes});
+
+  DateTime time;
+  int bytes;
+  double smoothedBps = 0;
+}
+
+/// Manages sending files/text, responding to incoming offers, and tracking
+/// live transfer progress, MB/s speed, and ETA from the Go core.
 class TransferRepository extends ChangeNotifier {
-  TransferRepository(this._core) {
+  TransferRepository(this._core, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now {
     _sub = _core.events.listen(_handleEvent);
   }
 
   final CoreClient _core;
+  final DateTime Function() _clock;
   late final StreamSubscription<Map<String, dynamic>> _sub;
 
   final Map<String, TransferItem> _transfers = {};
+  final Map<String, _SpeedSample> _speedSamples = {};
   final Queue<IncomingTransferRequest> _incomingQueue = Queue();
   final List<ReceivedTextItem> _receivedTexts = [];
 
   List<TransferItem> get transfers => _transfers.values.toList().reversed.toList();
   List<ReceivedTextItem> get receivedTexts => List.unmodifiable(_receivedTexts);
+
+  /// Count of currently active (waiting or transferring) items for UI badges.
+  int get activeCount => _transfers.values.where((t) => t.isActive).length;
+
   IncomingTransferRequest? get nextIncoming =>
       _incomingQueue.isEmpty ? null : _incomingQueue.first;
 
@@ -67,6 +84,12 @@ class TransferRepository extends ChangeNotifier {
     });
   }
 
+  /// Clears finished or errored transfers from the local session view.
+  void clearFinished() {
+    _transfers.removeWhere((_, item) => !item.isActive);
+    notifyListeners();
+  }
+
   /// Accepts or declines the current incoming transfer offer.
   Map<String, dynamic> respond({
     required String transferId,
@@ -97,14 +120,26 @@ class TransferRepository extends ChangeNotifier {
         final id = (payload['transfer_id'] ?? '') as String;
         if (id.isEmpty) return;
         final statusStr = (payload['status'] ?? '') as String;
+        final bytesDone = (payload['bytes_done'] as num?)?.toInt() ?? 0;
+        final totalBytes = (payload['total_bytes'] as num?)?.toInt() ?? 0;
+        final fileCount = (payload['file_count'] as num?)?.toInt() ?? 1;
+        final isWaiting = statusStr == 'waiting_accept';
+
+        final (bps, eta) = isWaiting
+            ? (0.0, null)
+            : _updateSpeedAndEta(id, bytesDone, totalBytes);
+
         _transfers[id] = TransferItem(
           transferId: id,
           direction: (payload['direction'] ?? 'send') as String,
           peerName: (payload['peer_name'] ?? 'Peer') as String,
           fileName: (payload['file_name'] ?? 'file') as String,
-          bytesDone: (payload['bytes_done'] as num?)?.toInt() ?? 0,
-          totalBytes: (payload['total_bytes'] as num?)?.toInt() ?? 0,
-          status: statusStr == 'waiting_accept'
+          bytesDone: bytesDone,
+          totalBytes: totalBytes,
+          fileCount: fileCount,
+          bytesPerSec: bps,
+          etaSeconds: eta,
+          status: isWaiting
               ? TransferStatus.waitingAccept
               : TransferStatus.transferring,
           sasEmojis: (payload['sas'] ?? '') as String,
@@ -114,6 +149,7 @@ class TransferRepository extends ChangeNotifier {
       case 'transfer_complete':
         final id = (payload['transfer_id'] ?? '') as String;
         if (id.isEmpty) return;
+        _speedSamples.remove(id);
         final total = (payload['total_bytes'] as num?)?.toInt() ?? 0;
         final existing = _transfers[id];
         _transfers[id] = (existing ??
@@ -129,6 +165,8 @@ class TransferRepository extends ChangeNotifier {
             .copyWith(
           bytesDone: total,
           totalBytes: total,
+          bytesPerSec: 0,
+          clearEta: true,
           status: TransferStatus.complete,
           savedPath: payload['saved_path'] as String?,
         );
@@ -137,6 +175,7 @@ class TransferRepository extends ChangeNotifier {
       case 'transfer_error':
         final id = (payload['transfer_id'] ?? '') as String;
         if (id.isEmpty) return;
+        _speedSamples.remove(id);
         final existing = _transfers[id];
         _transfers[id] = (existing ??
                 TransferItem(
@@ -149,6 +188,8 @@ class TransferRepository extends ChangeNotifier {
                   status: TransferStatus.error,
                 ))
             .copyWith(
+          bytesPerSec: 0,
+          clearEta: true,
           status: TransferStatus.error,
           error: (payload['error'] ?? 'Transfer failed') as String,
         );
@@ -169,6 +210,36 @@ class TransferRepository extends ChangeNotifier {
         notifyListeners();
         break;
     }
+  }
+
+  /// Calculates smoothed speed (bytes/sec) and remaining ETA (seconds).
+  (double, int?) _updateSpeedAndEta(String id, int bytesDone, int totalBytes) {
+    final now = _clock();
+    final sample = _speedSamples[id];
+    if (sample == null) {
+      _speedSamples[id] = _SpeedSample(time: now, bytes: bytesDone);
+      return (0.0, null);
+    }
+
+    final dtMs = now.difference(sample.time).inMilliseconds;
+    final deltaBytes = bytesDone - sample.bytes;
+    if (dtMs >= 50 && deltaBytes > 0) {
+      final instantBps = deltaBytes / (dtMs / 1000.0);
+      // Blend 35% new reading + 65% previous reading for a steady readout.
+      sample.smoothedBps = sample.smoothedBps <= 0
+          ? instantBps
+          : (0.35 * instantBps + 0.65 * sample.smoothedBps);
+      sample.time = now;
+      sample.bytes = bytesDone;
+    }
+
+    final bps = sample.smoothedBps;
+    if (bps <= 0 || totalBytes <= bytesDone) {
+      return (bps, totalBytes <= bytesDone && bps > 0 ? 0 : null);
+    }
+    final remaining = totalBytes - bytesDone;
+    final eta = (remaining / bps).ceil();
+    return (bps, eta);
   }
 
   @override
