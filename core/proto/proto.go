@@ -40,9 +40,10 @@ const (
 	MsgCancel   = "CANCEL"
 	MsgPairQR   = "PAIR_QR"
 	MsgPairCode = "PAIR_CODE"
-	MsgPairMsg  = "PAIR_MSG"
-	MsgPairDone = "PAIR_DONE"
-	MsgPairFail = "PAIR_FAIL"
+	MsgPairMsg   = "PAIR_MSG"
+	MsgPairDone  = "PAIR_DONE"
+	MsgPairFail  = "PAIR_FAIL"
+	MsgTrustSync = "TRUST_SYNC"
 )
 
 // Envelope wraps every CBOR control message on stream 0.
@@ -139,6 +140,22 @@ type PairCodeMsg struct {
 type PairResult struct {
 	OK     bool   `cbor:"ok"`
 	Reason string `cbor:"reason,omitempty"`
+}
+
+// TrustSyncEntry is one device record inside a signed trust-list import.
+type TrustSyncEntry struct {
+	DeviceID    string `cbor:"id"`
+	Name        string `cbor:"name"`
+	Type        string `cbor:"type"`
+	Fingerprint string `cbor:"fp"`
+	IsMine      bool   `cbor:"mine"`
+}
+
+// TrustSync carries an Ed25519-signed list of trusted devices from one "Mine"
+// device to another during/after pairing.
+type TrustSync struct {
+	PayloadCBOR []byte `cbor:"data"`
+	Signature   []byte `cbor:"sig"`
 }
 
 // WriteControl encodes a typed message as length-prefixed CBOR.

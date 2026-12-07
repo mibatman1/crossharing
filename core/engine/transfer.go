@@ -690,7 +690,7 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 	if err != nil {
 		return
 	}
-	if offerEnv.Type == proto.MsgPairQR || offerEnv.Type == proto.MsgPairCode {
+	if offerEnv.Type == proto.MsgPairQR || offerEnv.Type == proto.MsgPairCode || offerEnv.Type == proto.MsgTrustSync {
 		te.mu.Lock()
 		ph := te.pairer
 		te.mu.Unlock()

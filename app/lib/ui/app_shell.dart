@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../discovery/discovery_repository.dart';
 import '../pairing/pairing_repository.dart';
+import '../security/security_repository.dart';
 import '../transfer/transfer_models.dart';
 import '../transfer/transfer_repository.dart';
 import '../webshare/browser_share_repository.dart';
@@ -10,6 +11,7 @@ import 'tabs/devices_tab.dart';
 import 'tabs/nearby_tab.dart';
 import 'tabs/send_tab.dart';
 import 'tabs/settings_tab.dart';
+import 'widgets/lock_screen.dart';
 
 /// Adaptive navigation shell:
 /// - Wide screens (>= 720 px, Mac / Windows / iPad landscape): left sidebar rail
@@ -24,6 +26,7 @@ class AppShell extends StatefulWidget {
     required this.transfers,
     required this.pairing,
     this.browserShare,
+    this.security,
     required this.themeMode,
     required this.onThemeModeChanged,
     this.onAddManualPeer,
@@ -36,6 +39,7 @@ class AppShell extends StatefulWidget {
   final TransferRepository? transfers;
   final PairingRepository? pairing;
   final BrowserShareRepository? browserShare;
+  final SecurityRepository? security;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final AddManualPeerFn? onAddManualPeer;
@@ -183,11 +187,15 @@ class _AppShellState extends State<AppShell> {
       if (widget.transfers != null) widget.transfers!,
       if (widget.pairing != null) widget.pairing!,
       if (widget.browserShare != null) widget.browserShare!,
+      if (widget.security != null) widget.security!,
     ];
 
     return AnimatedBuilder(
       animation: Listenable.merge(listenables),
       builder: (context, _) {
+        if (widget.security?.locked == true) {
+          return LockScreen(onUnlock: () => widget.security!.unlock());
+        }
         final activeCount = widget.transfers?.activeCount ?? 0;
         final trusted = widget.pairing?.trusted ?? const [];
 
@@ -216,6 +224,7 @@ class _AppShellState extends State<AppShell> {
             fingerprint: widget.pairing?.fingerprint ?? '',
             saveDir: widget.saveDir,
             discovery: discovery,
+            security: widget.security,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,
           ),

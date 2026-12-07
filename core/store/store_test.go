@@ -90,4 +90,11 @@ func TestBitmapAndSQLiteStore(t *testing.T) {
 	if err != nil || len(list) != 0 {
 		t.Fatalf("expected 0 trusted devices after remove, got %d", len(list))
 	}
+
+	if err := s.SetSetting("biometric_lock", "true"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	if val, err := s.GetSetting("biometric_lock"); err != nil || val != "true" {
+		t.Fatalf("GetSetting mismatch: val=%q err=%v", val, err)
+	}
 }

@@ -100,4 +100,23 @@ func TestQRURIAndSPAKE2Pairing(t *testing.T) {
 	if _, err := mgrA.PairByQR(ctx, qrURI, false); err != nil {
 		t.Fatalf("PairByQR: %v", err)
 	}
+
+	// 4. Signed trust-list sync: A has dev-c trusted, syncs it to B.
+	if err := stA.SaveTrustedDevice(store.TrustedDevice{
+		DeviceID:    "dev-c",
+		Name:        "Windows C",
+		Type:        "desktop",
+		Fingerprint: "CCCCC-DDDDD-EEEEE-FFFFF",
+		IsMine:      true,
+	}); err != nil {
+		t.Fatalf("SaveTrustedDevice C: %v", err)
+	}
+	synced, err := mgrA.SyncTrustToPeer(ctx, "127.0.0.1", portB, idB.Fingerprint)
+	if err != nil || synced == 0 {
+		t.Fatalf("SyncTrustToPeer: synced=%d err=%v", synced, err)
+	}
+	gotC, err := stB.GetTrustedByDeviceID("dev-c")
+	if err != nil || gotC == nil || !gotC.IsMine {
+		t.Fatalf("expected dev-c imported on B, got %+v err=%v", gotC, err)
+	}
 }

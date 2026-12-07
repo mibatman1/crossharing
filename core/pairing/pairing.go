@@ -3,6 +3,7 @@ package pairing
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -203,6 +204,9 @@ func (m *Manager) PairByQR(ctx context.Context, rawURI string, isMine bool) (*st
 	if m.onPaired != nil {
 		m.onPaired(dev)
 	}
+	if isMine && m.store != nil {
+		_, _ = m.SyncTrustToPeer(ctx, qr.IP, qr.Port, qr.Fingerprint)
+	}
 	return &dev, nil
 }
 
@@ -312,6 +316,9 @@ func (m *Manager) PairWithCode(ctx context.Context, ip string, port int, code st
 	}
 	if m.onPaired != nil {
 		m.onPaired(dev)
+	}
+	if isMine && m.store != nil {
+		_, _ = m.SyncTrustToPeer(ctx, ip, port, peerFP)
 	}
 	return &dev, nil
 }
@@ -431,7 +438,116 @@ func (m *Manager) HandleIncomingPair(conn *quic.Conn, ctrl *quic.Stream, peerHel
 		if m.onPaired != nil {
 			m.onPaired(dev)
 		}
+
+	case proto.MsgTrustSync:
+		var ts proto.TrustSync
+		if err := cbor.Unmarshal(firstEnv.Payload, &ts); err != nil {
+			_ = proto.WriteControl(ctrl, proto.MsgPairFail, proto.PairResult{Reason: "invalid trust sync payload"})
+			return
+		}
+		certs := conn.ConnectionState().TLS.PeerCertificates
+		if len(certs) == 0 {
+			return
+		}
+		pub, ok := certs[0].PublicKey.(ed25519.PublicKey)
+		if !ok || !ed25519.Verify(pub, ts.PayloadCBOR, ts.Signature) {
+			_ = proto.WriteControl(ctrl, proto.MsgPairFail, proto.PairResult{Reason: "invalid trust-list signature"})
+			return
+		}
+		var entries []proto.TrustSyncEntry
+		if err := cbor.Unmarshal(ts.PayloadCBOR, &entries); err != nil {
+			_ = proto.WriteControl(ctrl, proto.MsgPairFail, proto.PairResult{Reason: "corrupt trust list"})
+			return
+		}
+		if m.store != nil {
+			for _, entry := range entries {
+				if entry.DeviceID == "" || entry.DeviceID == m.deviceID || entry.Fingerprint == "" {
+					continue
+				}
+				existing, _ := m.store.GetTrustedByDeviceID(entry.DeviceID)
+				if existing != nil {
+					continue
+				}
+				dev := store.TrustedDevice{
+					DeviceID:    entry.DeviceID,
+					Name:        entry.Name,
+					Type:        entry.Type,
+					Fingerprint: entry.Fingerprint,
+					IsMine:      entry.IsMine,
+					PairedAt:    time.Now().Unix(),
+				}
+				if err := m.store.SaveTrustedDevice(dev); err == nil && m.onPaired != nil {
+					m.onPaired(dev)
+				}
+			}
+		}
+		_ = proto.WriteControl(ctrl, proto.MsgPairDone, proto.PairResult{OK: true})
 	}
+}
+
+// SyncTrustToPeer exports this device's trusted list, signs it with our Ed25519
+// key, and sends it to a pinned peer over QUIC.
+func (m *Manager) SyncTrustToPeer(ctx context.Context, ip string, port int, expectedFP string) (int, error) {
+	if m.store == nil {
+		return 0, nil
+	}
+	list, err := m.store.ListTrustedDevices()
+	if err != nil {
+		return 0, err
+	}
+	var entries []proto.TrustSyncEntry
+	for _, dev := range list {
+		if dev.Fingerprint == expectedFP {
+			continue
+		}
+		entries = append(entries, proto.TrustSyncEntry{
+			DeviceID:    dev.DeviceID,
+			Name:        dev.Name,
+			Type:        dev.Type,
+			Fingerprint: dev.Fingerprint,
+			IsMine:      dev.IsMine,
+		})
+	}
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	payloadBytes, err := cbor.Marshal(entries)
+	if err != nil {
+		return 0, err
+	}
+	sig := ed25519.Sign(m.identity.PrivateKey, payloadBytes)
+
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	tlsCfg := m.identity.ClientTLSConfig(func(fp string) error {
+		if fp != expectedFP {
+			return fmt.Errorf("fingerprint mismatch during trust sync")
+		}
+		return nil
+	})
+	conn, err := quic.DialAddr(ctx, addr, tlsCfg, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+	if err != nil {
+		return 0, err
+	}
+	defer conn.CloseWithError(0, "done")
+
+	ctrl, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := m.exchangeHello(ctrl); err != nil {
+		return 0, err
+	}
+	if err := proto.WriteControl(ctrl, proto.MsgTrustSync, proto.TrustSync{
+		PayloadCBOR: payloadBytes,
+		Signature:   sig,
+	}); err != nil {
+		return 0, err
+	}
+	ack, err := proto.ReadControl(ctrl)
+	if err != nil || ack.Type != proto.MsgPairDone {
+		return 0, fmt.Errorf("peer rejected trust sync: %v", err)
+	}
+	return len(entries), nil
 }
 
 func (m *Manager) exchangeHello(ctrl *quic.Stream) (proto.Hello, error) {

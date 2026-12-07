@@ -125,6 +125,9 @@ type TrustedDevice struct {
 
 // Store defines the persistence contract (Repository pattern).
 type Store interface {
+	GetSetting(key string) (string, error)
+	SetSetting(key, value string) error
+
 	LoadIdentitySeed() ([]byte, error)
 	SaveIdentitySeed(seed []byte) error
 
@@ -164,6 +167,10 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 
 	schema := `
+	CREATE TABLE IF NOT EXISTS settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
 	CREATE TABLE IF NOT EXISTS identity (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		seed BLOB NOT NULL,
@@ -205,6 +212,24 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) GetSetting(key string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+func (s *SQLiteStore) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
 }
 
 func (s *SQLiteStore) LoadIdentitySeed() ([]byte, error) {

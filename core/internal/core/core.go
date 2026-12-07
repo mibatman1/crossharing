@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.7.0-f6"
+const Version = "0.8.0-f7"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string
@@ -578,6 +578,36 @@ func (e *Engine) Call(requestJSON string) string {
 			return marshalResp(Response{OK: true, Result: webshare.Status{Active: false}})
 		}
 		return marshalResp(Response{OK: true, Result: ws.Status()})
+	case "get_setting":
+		var p struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.Key == "" {
+			return marshalResp(Response{OK: false, Error: "invalid get_setting params"})
+		}
+		if st == nil {
+			return marshalResp(Response{OK: true, Result: map[string]any{"value": ""}})
+		}
+		val, err := st.GetSetting(p.Key)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"value": val}})
+	case "set_setting":
+		var p struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.Key == "" {
+			return marshalResp(Response{OK: false, Error: "invalid set_setting params"})
+		}
+		if st == nil {
+			return marshalResp(Response{OK: false, Error: "store not ready"})
+		}
+		if err := st.SetSetting(p.Key, p.Value); err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"saved": true}})
 	case "respond_transfer":
 		var p struct {
 			TransferID string `json:"transfer_id"`

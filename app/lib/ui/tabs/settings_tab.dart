@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
+import '../../security/security_repository.dart';
 import '../widgets/section_header.dart';
 
 /// Clean settings tab: device identity & fingerprint, save folder,
@@ -14,6 +15,7 @@ class SettingsTab extends StatelessWidget {
     required this.fingerprint,
     required this.saveDir,
     required this.discovery,
+    this.security,
     required this.themeMode,
     required this.onThemeModeChanged,
   });
@@ -22,6 +24,7 @@ class SettingsTab extends StatelessWidget {
   final String fingerprint;
   final String saveDir;
   final DiscoveryRepository discovery;
+  final SecurityRepository? security;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
@@ -128,6 +131,37 @@ class SettingsTab extends StatelessWidget {
             ),
           ),
         ),
+        if (security != null) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: SwitchListTile(
+              secondary: const Icon(Icons.fingerprint_rounded),
+              title: const Text(
+                'Biometric app lock',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                security!.supported
+                    ? 'Require Face ID, Touch ID, Windows Hello, or passcode to open CroSharing'
+                    : 'Not available on this device',
+                style: const TextStyle(fontSize: 12),
+              ),
+              value: security!.enabled,
+              onChanged: security!.supported
+                  ? (v) async {
+                      final ok = await security!.setEnabled(v);
+                      if (!ok && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Biometric authentication failed'),
+                          ),
+                        );
+                      }
+                    }
+                  : null,
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         const SectionHeader(title: 'Appearance'),
         const SizedBox(height: 10),
