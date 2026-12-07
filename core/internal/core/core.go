@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the semantic version of the CroSharing core.
-const Version = "0.8.0-f7"
+const Version = "1.0.0"
 
 // Visibility controls who can see this device on the local network.
 type Visibility string

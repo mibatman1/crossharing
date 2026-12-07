@@ -243,6 +243,20 @@ class SettingsTab extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(height: 24),
+        const SectionHeader(title: 'About'),
+        const SizedBox(height: 10),
+        const Card(
+          child: Column(
+            children: [
+              _SettingRow(
+                icon: Icons.info_outline_rounded,
+                title: 'CroSharing v1.0.0',
+                subtitle: 'Protocol crosharing/1  •  MIT License  •  Local-only E2EE',
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

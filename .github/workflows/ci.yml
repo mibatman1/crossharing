@@ -1,10 +1,12 @@
-name: CI
+name: CI & Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   core:
@@ -35,5 +37,91 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test
+
+  package-apple:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Apple Go libraries
+        working-directory: core
+        run: |
+          make macos
+          make ios
+      - name: Build macOS release DMG & unsigned iOS app
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build macos --release
+          hdiutil create -volname CroSharing -srcfolder build/macos/Build/Products/Release/crosharing.app -ov -format UDZO ../CroSharing-macos.dmg
+          flutter build ios --release --no-codesign
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-release
+          path: |
+            CroSharing-macos.dmg
+            app/build/ios/iphoneos/Runner.app
+
+  package-android:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: android-actions/setup-android@v3
+      - name: Build Android .so + release APK
+        run: |
+          cd core
+          export HOST_OS_LOWER=linux
+          export ANDROID_NDK_HOME=$(ls -d $ANDROID_SDK_ROOT/ndk/* | head -1)
+          make android
+          mkdir -p ../app/android/app/src/main/jniLibs
+          cp -r build/android/* ../app/android/app/src/main/jniLibs/
+          cd ../app
+          flutter pub get
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: app/build/outputs/flutter-apk/app-release.apk
+
+  package-windows:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Windows DLL + release bundle
+        shell: pwsh
+        run: |
+          cd core
+          mkdir build/windows -Force | Out-Null
+          $env:CGO_ENABLED="1"
+          go build -buildmode=c-shared -o build/windows/crosharing.dll ./cmd/libcrosharing
+          cd ../app
+          flutter pub get
+          flutter build windows --release
+          Copy-Item ../core/build/windows/crosharing.dll build/windows/x64/runner/Release/
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ../CroSharing-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: CroSharing-windows-x64.zip

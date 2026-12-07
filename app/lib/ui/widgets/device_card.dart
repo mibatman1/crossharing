@@ -38,7 +38,10 @@ class DeviceCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final trusted = isTrusted || peer.isTrusted;
 
-    return Card(
+    return Semantics(
+      button: true,
+      label: 'Send to ${peer.name} at ${peer.ip}',
+      child: Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -123,6 +126,7 @@ class DeviceCard extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }
