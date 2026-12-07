@@ -10,6 +10,8 @@ import 'discovery/discovery_provider.dart';
 import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
 import 'pairing/pairing_repository.dart';
+import 'platform/desktop_tray_service.dart';
+import 'platform/share_in_service.dart';
 import 'security/security_repository.dart';
 import 'transfer/transfer_repository.dart';
 import 'ui/app_shell.dart';
@@ -38,6 +40,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
   PairingRepository? _pairingRepository;
   BrowserShareRepository? _browserShareRepository;
   SecurityRepository? _securityRepository;
+  DesktopTrayService? _trayService;
+  ShareInService? _shareInService;
   String? _coreError;
   String _saveDir = '';
   ThemeMode _themeMode = ThemeMode.system;
@@ -83,6 +87,12 @@ class _CroSharingAppState extends State<CroSharingApp> {
       _securityRepository = securityRepo;
       if (widget.coreClient == null) {
         await securityRepo.load();
+        final tray = DesktopTrayService();
+        _trayService = tray;
+        await tray.init(onQuit: () => core.dispose());
+        final shareIn = ShareInService();
+        _shareInService = shareIn;
+        await shareIn.checkInitial();
       }
 
       final providers = <DiscoveryProvider>[goProvider];
@@ -163,6 +173,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
 
   @override
   void dispose() {
+    _trayService?.dispose();
+    _shareInService?.dispose();
     _securityRepository?.dispose();
     _browserShareRepository?.dispose();
     _pairingRepository?.dispose();
@@ -190,6 +202,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
         pairing: _pairingRepository,
         browserShare: _browserShareRepository,
         security: _securityRepository,
+        shareIn: _shareInService,
+        trayActive: _trayService?.isActive ?? false,
         themeMode: _themeMode,
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
         onAddManualPeer: _goProvider?.addManualPeer,

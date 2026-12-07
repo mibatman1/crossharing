@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
 import '../../pairing/pairing_models.dart';
+import '../../platform/share_in_service.dart';
 import '../../transfer/transfer_repository.dart';
 import '../../webshare/browser_share_repository.dart';
 import '../widgets/browser_share_card.dart';
@@ -21,12 +22,14 @@ class SendTab extends StatefulWidget {
     required this.discovery,
     required this.transfers,
     this.browserShare,
+    this.shareIn,
     this.trustedDevices = const [],
   });
 
   final DiscoveryRepository discovery;
   final TransferRepository? transfers;
   final BrowserShareRepository? browserShare;
+  final ShareInService? shareIn;
   final List<TrustedDevice> trustedDevices;
 
   @override
@@ -40,7 +43,38 @@ class _SendTabState extends State<SendTab> {
   bool _textMode = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.shareIn?.addListener(_consumeSharedIn);
+    _consumeSharedIn();
+  }
+
+  @override
+  void didUpdateWidget(covariant SendTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shareIn != widget.shareIn) {
+      oldWidget.shareIn?.removeListener(_consumeSharedIn);
+      widget.shareIn?.addListener(_consumeSharedIn);
+      _consumeSharedIn();
+    }
+  }
+
+  void _consumeSharedIn() {
+    final incoming = widget.shareIn?.consumePending() ?? const [];
+    if (incoming.isEmpty) return;
+    setState(() {
+      _textMode = false;
+      for (final p in incoming) {
+        if (!_stagedPaths.contains(p)) {
+          _stagedPaths.add(p);
+        }
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    widget.shareIn?.removeListener(_consumeSharedIn);
     _textCtrl.dispose();
     _pinCtrl.dispose();
     super.dispose();

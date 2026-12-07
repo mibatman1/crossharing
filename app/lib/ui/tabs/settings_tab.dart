@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,6 +18,7 @@ class SettingsTab extends StatelessWidget {
     required this.saveDir,
     required this.discovery,
     this.security,
+    this.trayActive = false,
     required this.themeMode,
     required this.onThemeModeChanged,
   });
@@ -25,6 +28,7 @@ class SettingsTab extends StatelessWidget {
   final String saveDir;
   final DiscoveryRepository discovery;
   final SecurityRepository? security;
+  final bool trayActive;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
@@ -162,6 +166,38 @@ class SettingsTab extends StatelessWidget {
             ),
           ),
         ],
+        const SizedBox(height: 24),
+        const SectionHeader(title: 'OS integrations & diagnostics'),
+        const SizedBox(height: 10),
+        Card(
+          child: Column(
+            children: [
+              _SettingRow(
+                icon: Icons.dock_rounded,
+                title: Platform.isMacOS
+                    ? 'Menu bar background mode'
+                    : Platform.isWindows
+                        ? 'System tray background mode'
+                        : 'Share target',
+                subtitle: Platform.isMacOS || Platform.isWindows || Platform.isLinux
+                    ? (trayActive
+                        ? 'Active — closing the window hides CroSharing to the tray'
+                        : 'Inactive in this session')
+                    : 'Share files into CroSharing from Photos, Files, or any app',
+              ),
+              const Divider(),
+              _SettingRow(
+                icon: Icons.wifi_find_rounded,
+                title: 'Network troubleshooting',
+                subtitle: Platform.isWindows
+                    ? 'Make sure your Wi-Fi profile is set to Private so Windows Firewall allows UDP 47771 and TCP 47772.'
+                    : Platform.isIOS
+                        ? 'If nearby devices do not appear, check Settings → CroSharing → Local Network.'
+                        : 'Bonjour/mDNS (_crosharing._udp) + UDP multicast active on local Wi-Fi.',
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 24),
         const SectionHeader(title: 'Appearance'),
         const SizedBox(height: 10),

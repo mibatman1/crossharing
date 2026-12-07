@@ -18,13 +18,16 @@ class SectionHeader extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Row(
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurface,
-            letterSpacing: -0.2,
+        Flexible(
+          child: Text(
+            title,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: scheme.onSurface,
+              letterSpacing: -0.2,
+            ),
           ),
         ),
         if (count != null) ...[
@@ -46,8 +49,10 @@ class SectionHeader extends StatelessWidget {
             ),
           ),
         ],
-        const Spacer(),
-        if (trailing != null) trailing!,
+        if (trailing != null) ...[
+          const Spacer(),
+          trailing!,
+        ],
       ],
     );
   }

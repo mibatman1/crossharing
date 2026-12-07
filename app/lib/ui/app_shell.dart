@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../discovery/discovery_repository.dart';
 import '../pairing/pairing_repository.dart';
+import '../platform/share_in_service.dart';
 import '../security/security_repository.dart';
 import '../transfer/transfer_models.dart';
 import '../transfer/transfer_repository.dart';
@@ -27,6 +28,8 @@ class AppShell extends StatefulWidget {
     required this.pairing,
     this.browserShare,
     this.security,
+    this.shareIn,
+    this.trayActive = false,
     required this.themeMode,
     required this.onThemeModeChanged,
     this.onAddManualPeer,
@@ -40,6 +43,8 @@ class AppShell extends StatefulWidget {
   final PairingRepository? pairing;
   final BrowserShareRepository? browserShare;
   final SecurityRepository? security;
+  final ShareInService? shareIn;
+  final bool trayActive;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final AddManualPeerFn? onAddManualPeer;
@@ -65,6 +70,7 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     widget.transfers?.addListener(_checkIncomingOffer);
+    widget.shareIn?.addListener(_onSharedFilesArrived);
   }
 
   @override
@@ -74,12 +80,24 @@ class _AppShellState extends State<AppShell> {
       oldWidget.transfers?.removeListener(_checkIncomingOffer);
       widget.transfers?.addListener(_checkIncomingOffer);
     }
+    if (oldWidget.shareIn != widget.shareIn) {
+      oldWidget.shareIn?.removeListener(_onSharedFilesArrived);
+      widget.shareIn?.addListener(_onSharedFilesArrived);
+    }
   }
 
   @override
   void dispose() {
+    widget.shareIn?.removeListener(_onSharedFilesArrived);
     widget.transfers?.removeListener(_checkIncomingOffer);
     super.dispose();
+  }
+
+  void _onSharedFilesArrived() {
+    if ((widget.shareIn?.pendingPaths.isNotEmpty ?? false) && mounted) {
+      // Jump straight to the Send tab when files arrive from the OS share sheet.
+      setState(() => _selectedIndex = 1);
+    }
   }
 
   void _checkIncomingOffer() {
@@ -212,6 +230,7 @@ class _AppShellState extends State<AppShell> {
             discovery: discovery,
             transfers: widget.transfers,
             browserShare: widget.browserShare,
+            shareIn: widget.shareIn,
             trustedDevices: trusted,
           ),
           ActivityTab(transfers: widget.transfers),
@@ -225,6 +244,7 @@ class _AppShellState extends State<AppShell> {
             saveDir: widget.saveDir,
             discovery: discovery,
             security: widget.security,
+            trayActive: widget.trayActive,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,
           ),
