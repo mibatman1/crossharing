@@ -9,6 +9,7 @@ import 'discovery/bonsoir_discovery_provider.dart';
 import 'discovery/discovery_provider.dart';
 import 'discovery/discovery_repository.dart';
 import 'discovery/go_discovery_provider.dart';
+import 'internet/internet_repository.dart';
 import 'pairing/pairing_repository.dart';
 import 'platform/desktop_tray_service.dart';
 import 'platform/share_in_service.dart';
@@ -39,6 +40,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
   TransferRepository? _transferRepository;
   PairingRepository? _pairingRepository;
   BrowserShareRepository? _browserShareRepository;
+  InternetRepository? _internetRepository;
   SecurityRepository? _securityRepository;
   DesktopTrayService? _trayService;
   ShareInService? _shareInService;
@@ -83,6 +85,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
       _pairingRepository = pairingRepo;
       final browserShareRepo = BrowserShareRepository(core);
       _browserShareRepository = browserShareRepo;
+      final internetRepo = InternetRepository(core);
+      _internetRepository = internetRepo;
       final securityRepo = SecurityRepository(core);
       _securityRepository = securityRepo;
       if (widget.coreClient == null) {
@@ -176,6 +180,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
     _trayService?.dispose();
     _shareInService?.dispose();
     _securityRepository?.dispose();
+    _internetRepository?.dispose();
     _browserShareRepository?.dispose();
     _pairingRepository?.dispose();
     _transferRepository?.dispose();
@@ -201,6 +206,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
         transfers: _transferRepository,
         pairing: _pairingRepository,
         browserShare: _browserShareRepository,
+        internet: _internetRepository,
         security: _securityRepository,
         shareIn: _shareInService,
         trayActive: _trayService?.isActive ?? false,

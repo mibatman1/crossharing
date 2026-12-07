@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
+import '../../internet/internet_repository.dart';
 import '../../security/security_repository.dart';
 import '../widgets/section_header.dart';
 
@@ -18,6 +19,7 @@ class SettingsTab extends StatelessWidget {
     required this.saveDir,
     required this.discovery,
     this.security,
+    this.internet,
     this.trayActive = false,
     required this.themeMode,
     required this.onThemeModeChanged,
@@ -28,6 +30,7 @@ class SettingsTab extends StatelessWidget {
   final String saveDir;
   final DiscoveryRepository discovery;
   final SecurityRepository? security;
+  final InternetRepository? internet;
   final bool trayActive;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
@@ -163,6 +166,27 @@ class SettingsTab extends StatelessWidget {
                       }
                     }
                   : null,
+            ),
+          ),
+        ],
+        if (internet != null) ...[
+          const SizedBox(height: 12),
+          ListenableBuilder(
+            listenable: internet!,
+            builder: (context, _) => Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.public_rounded),
+                title: const Text(
+                  'Internet Mode (Magic Wormhole)',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Opt-in encrypted transfers across separate networks via public Magic Wormhole relays',
+                  style: TextStyle(fontSize: 12),
+                ),
+                value: internet!.enabled,
+                onChanged: (v) => internet!.setEnabled(v),
+              ),
             ),
           ),
         ],

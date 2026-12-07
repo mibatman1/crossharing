@@ -19,6 +19,7 @@ import (
 	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 	"github.com/mibatman1/crossharing/core/webshare"
+	"github.com/mibatman1/crossharing/core/wormhole"
 )
 
 // Version is the semantic version of the CroSharing core.
@@ -74,6 +75,7 @@ type Engine struct {
 	transfer   *engine.TransferEngine
 	pairing    *pairing.Manager
 	webshare   *webshare.Server
+	wormhole   *wormhole.Service
 	multicast  *discovery.MulticastService
 	addrLister netif.AddressLister
 }
@@ -156,6 +158,7 @@ func (e *Engine) Init(configJSON string) error {
 		e.webshare.Stop()
 		e.webshare = nil
 	}
+	e.wormhole = nil
 	if e.store != nil {
 		_ = e.store.Close()
 		e.store = nil
@@ -204,12 +207,18 @@ func (e *Engine) Init(configJSON string) error {
 	}
 	cfg.ListenPort = actualPort
 
+	wh := wormhole.NewService(cfg.SaveDir, e.emit)
+	if enabledVal, getErr := st.GetSetting("internet_mode_enabled"); getErr == nil && enabledVal == "true" {
+		wh.SetEnabled(true)
+	}
+
 	e.mu.Lock()
 	e.config = cfg
 	e.store = st
 	e.transfer = te
 	e.pairing = pm
 	e.webshare = webshare.NewServer(e)
+	e.wormhole = wh
 	e.inited = true
 	e.mu.Unlock()
 
@@ -241,6 +250,7 @@ func (e *Engine) Shutdown() {
 		e.webshare.Stop()
 		e.webshare = nil
 	}
+	e.wormhole = nil
 	if e.store != nil {
 		_ = e.store.Close()
 		e.store = nil
@@ -266,6 +276,7 @@ func (e *Engine) Call(requestJSON string) string {
 	te := e.transfer
 	pm := e.pairing
 	ws := e.webshare
+	wh := e.wormhole
 	e.mu.RUnlock()
 
 	if !inited && req.Method != "version" {
@@ -607,7 +618,80 @@ func (e *Engine) Call(requestJSON string) string {
 		if err := st.SetSetting(p.Key, p.Value); err != nil {
 			return marshalResp(Response{OK: false, Error: err.Error()})
 		}
+		if p.Key == "internet_mode_enabled" && wh != nil {
+			wh.SetEnabled(p.Value == "true")
+		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"saved": true}})
+	case "set_internet_mode":
+		var p struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid set_internet_mode params"})
+		}
+		if st != nil {
+			val := "false"
+			if p.Enabled {
+				val = "true"
+			}
+			if err := st.SetSetting("internet_mode_enabled", val); err != nil {
+				return marshalResp(Response{OK: false, Error: err.Error()})
+			}
+		}
+		if wh != nil {
+			wh.SetEnabled(p.Enabled)
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"enabled": p.Enabled}})
+	case "internet_send":
+		var p struct {
+			Paths []string `json:"paths"`
+			Text  string   `json:"text"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid internet_send params"})
+		}
+		if wh == nil {
+			return marshalResp(Response{OK: false, Error: "wormhole service not initialized"})
+		}
+		snap, err := wh.Send(p.Paths, p.Text)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: snap})
+	case "internet_receive":
+		var p struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid internet_receive params"})
+		}
+		if wh == nil {
+			return marshalResp(Response{OK: false, Error: "wormhole service not initialized"})
+		}
+		snap, err := wh.Receive(p.Code)
+		if err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: snap})
+	case "internet_cancel":
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" {
+			return marshalResp(Response{OK: false, Error: "invalid internet_cancel params"})
+		}
+		if wh == nil {
+			return marshalResp(Response{OK: false, Error: "wormhole service not initialized"})
+		}
+		if err := wh.Cancel(p.SessionID); err != nil {
+			return marshalResp(Response{OK: false, Error: err.Error()})
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"cancelled": true}})
+	case "internet_status":
+		if wh == nil {
+			return marshalResp(Response{OK: true, Result: map[string]any{"enabled": false, "sessions": []any{}}})
+		}
+		return marshalResp(Response{OK: true, Result: wh.Status()})
 	case "respond_transfer":
 		var p struct {
 			TransferID string `json:"transfer_id"`

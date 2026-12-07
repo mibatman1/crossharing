@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
+import '../../internet/internet_repository.dart';
 import '../../pairing/pairing_models.dart';
 import '../../platform/share_in_service.dart';
 import '../../transfer/transfer_repository.dart';
@@ -11,6 +12,7 @@ import '../../webshare/browser_share_repository.dart';
 import '../widgets/browser_share_card.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_state_card.dart';
+import '../widgets/internet_share_card.dart';
 import '../widgets/section_header.dart';
 
 /// Dedicated "Stage & Send" view (LocalSend workflow):
@@ -22,6 +24,7 @@ class SendTab extends StatefulWidget {
     required this.discovery,
     required this.transfers,
     this.browserShare,
+    this.internet,
     this.shareIn,
     this.trustedDevices = const [],
   });
@@ -29,6 +32,7 @@ class SendTab extends StatefulWidget {
   final DiscoveryRepository discovery;
   final TransferRepository? transfers;
   final BrowserShareRepository? browserShare;
+  final InternetRepository? internet;
   final ShareInService? shareIn;
   final List<TrustedDevice> trustedDevices;
 
@@ -296,6 +300,15 @@ class _SendTabState extends State<SendTab> {
           BrowserShareCard(
             status: widget.browserShare!.status,
             onStop: widget.browserShare!.stop,
+          ),
+        ],
+        if (widget.internet != null) ...[
+          const SizedBox(height: 16),
+          InternetShareCard(
+            internet: widget.internet!,
+            stagedPaths: List.of(_stagedPaths),
+            stagedText: _textCtrl.text,
+            textMode: _textMode,
           ),
         ],
         const SizedBox(height: 24),

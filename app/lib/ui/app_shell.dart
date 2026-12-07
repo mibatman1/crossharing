@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../discovery/discovery_repository.dart';
+import '../internet/internet_repository.dart';
 import '../pairing/pairing_repository.dart';
 import '../platform/share_in_service.dart';
 import '../security/security_repository.dart';
@@ -27,6 +28,7 @@ class AppShell extends StatefulWidget {
     required this.transfers,
     required this.pairing,
     this.browserShare,
+    this.internet,
     this.security,
     this.shareIn,
     this.trayActive = false,
@@ -42,6 +44,7 @@ class AppShell extends StatefulWidget {
   final TransferRepository? transfers;
   final PairingRepository? pairing;
   final BrowserShareRepository? browserShare;
+  final InternetRepository? internet;
   final SecurityRepository? security;
   final ShareInService? shareIn;
   final bool trayActive;
@@ -230,6 +233,7 @@ class _AppShellState extends State<AppShell> {
             discovery: discovery,
             transfers: widget.transfers,
             browserShare: widget.browserShare,
+            internet: widget.internet,
             shareIn: widget.shareIn,
             trustedDevices: trusted,
           ),
@@ -244,6 +248,7 @@ class _AppShellState extends State<AppShell> {
             saveDir: widget.saveDir,
             discovery: discovery,
             security: widget.security,
+            internet: widget.internet,
             trayActive: widget.trayActive,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,

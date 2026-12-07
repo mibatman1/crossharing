@@ -76,6 +76,11 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('ABCDE-FGHIJ'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Dark'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('Dark'), findsOneWidget);
 
     // 2. Mobile / narrow layout (< 720 px) -> bottom NavigationBar.
