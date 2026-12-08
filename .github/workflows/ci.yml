@@ -100,7 +100,6 @@ jobs:
           mkdir -p ../app/android/app/src/main/jniLibs
           cp -r build/android/* ../app/android/app/src/main/jniLibs/
           cd ../app
-          $env:CL="/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
           flutter pub get
           flutter build apk --release
       - uses: actions/upload-artifact@v4
