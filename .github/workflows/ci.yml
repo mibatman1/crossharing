@@ -36,6 +36,8 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Install Linux desktop test dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
@@ -82,6 +84,11 @@ jobs:
         with:
           channel: stable
       - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: |
+          if [ -z "$(ls -A $ANDROID_SDK_ROOT/ndk 2>/dev/null)" ]; then
+            yes | sdkmanager --install "ndk;27.0.12077973"
+          fi
       - name: Build Android .so + release APK
         run: |
           cd core

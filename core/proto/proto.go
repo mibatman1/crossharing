@@ -283,5 +283,5 @@ func SanitizeRelativePath(rel string) string {
 	if len(clean) == 0 {
 		return "file"
 	}
-	return filepath.Join(clean...)
+	return strings.Join(clean, "/")
 }
