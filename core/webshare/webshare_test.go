@@ -29,7 +29,8 @@ func TestBrowserDownloadWithPINAndUpload(t *testing.T) {
 	}
 
 	// Unauthenticated request should return 401.
-	resp, err := http.Get(st.URL + "file/0")
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get(st.URL + "file/0")
 	if err != nil {
 		t.Fatalf("GET without PIN: %v", err)
 	}
@@ -39,7 +40,7 @@ func TestBrowserDownloadWithPINAndUpload(t *testing.T) {
 	}
 
 	// Request with ?pin=1234 returns the exact file bytes.
-	resp, err = http.Get(st.URL + "file/0?pin=1234")
+	resp, err = client.Get(st.URL + "file/0?pin=1234")
 	if err != nil {
 		t.Fatalf("GET with PIN: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestBrowserDownloadWithPINAndUpload(t *testing.T) {
 	_, _ = fw.Write([]byte("uploaded via browser"))
 	_ = mw.Close()
 
-	upResp, err := http.Post(upSt.URL, mw.FormDataContentType(), &buf)
+	upResp, err := client.Post(upSt.URL, mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("POST upload: %v", err)
 	}

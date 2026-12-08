@@ -83,11 +83,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - uses: android-actions/setup-android@v3
-      - name: Install Android NDK
+      - name: Ensure Android NDK is available
         run: |
-          if [ -z "$(ls -A $ANDROID_SDK_ROOT/ndk 2>/dev/null)" ]; then
-            yes | sdkmanager --install "ndk;27.0.12077973"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          if [ -z "$(ls -A $SDK_ROOT/ndk 2>/dev/null)" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973"
           fi
       - name: Build Android .so + release APK
         run: |
@@ -98,6 +100,7 @@ jobs:
           mkdir -p ../app/android/app/src/main/jniLibs
           cp -r build/android/* ../app/android/app/src/main/jniLibs/
           cd ../app
+          $env:CL="/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
           flutter pub get
           flutter build apk --release
       - uses: actions/upload-artifact@v4
@@ -124,6 +127,7 @@ jobs:
           $env:CGO_ENABLED="1"
           go build -buildmode=c-shared -o build/windows/crosharing.dll ./cmd/libcrosharing
           cd ../app
+          $env:CL="/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
           flutter pub get
           flutter build windows --release
           Copy-Item ../core/build/windows/crosharing.dll build/windows/x64/runner/Release/
