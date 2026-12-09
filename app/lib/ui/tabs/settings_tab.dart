@@ -44,37 +44,10 @@ class SettingsTab extends StatelessWidget {
   final ValueChanged<String>? onSaveDirChanged;
 
   Future<void> _editDeviceName(BuildContext context) async {
-    final controller = TextEditingController(text: deviceName);
     final updated = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Rename this device'),
-        content: SizedBox(
-          width: 340,
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 64,
-            decoration: const InputDecoration(
-              labelText: 'Device name',
-              hintText: 'e.g. Shivam MacBook',
-            ),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+      builder: (_) => _RenameDeviceDialog(initialName: deviceName),
     );
-    controller.dispose();
     if (updated != null && updated.isNotEmpty) {
       onDeviceNameChanged?.call(updated);
     }
@@ -461,6 +434,61 @@ class _SettingRow extends StatelessWidget {
           if (trailing != null) trailing!,
         ],
       ),
+    );
+  }
+}
+
+class _RenameDeviceDialog extends StatefulWidget {
+  const _RenameDeviceDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_RenameDeviceDialog> createState() => _RenameDeviceDialogState();
+}
+
+class _RenameDeviceDialogState extends State<_RenameDeviceDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Rename this device'),
+      content: SizedBox(
+        width: 340,
+        child: TextField(
+          controller: _controller,
+          autofocus: true,
+          maxLength: 64,
+          decoration: const InputDecoration(
+            labelText: 'Device name',
+            hintText: 'e.g. Shivam MacBook',
+          ),
+          onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

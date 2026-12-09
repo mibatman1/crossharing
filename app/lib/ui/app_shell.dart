@@ -63,9 +63,10 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
   int _selectedIndex = 0;
   String? _shownDialogTransferId;
+  late final AnimationController _tabController;
 
   static const _tabTitles = [
     'CroSharing',
@@ -78,6 +79,11 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    _tabController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+      value: 1.0,
+    );
     widget.transfers?.addListener(_checkIncomingOffer);
     widget.shareIn?.addListener(_onSharedFilesArrived);
   }
@@ -97,15 +103,22 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    _tabController.dispose();
     widget.shareIn?.removeListener(_onSharedFilesArrived);
     widget.transfers?.removeListener(_checkIncomingOffer);
     super.dispose();
   }
 
+  void _selectTab(int index) {
+    if (index == _selectedIndex) return;
+    setState(() => _selectedIndex = index);
+    _tabController.forward(from: 0);
+  }
+
   void _onSharedFilesArrived() {
     if ((widget.shareIn?.pendingPaths.isNotEmpty ?? false) && mounted) {
       // Jump straight to the Send tab when files arrive from the OS share sheet.
-      setState(() => _selectedIndex = 1);
+      _selectTab(1);
     }
   }
 
@@ -267,18 +280,18 @@ class _AppShellState extends State<AppShell> {
         final content = Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 960),
-            child: TweenAnimationBuilder<double>(
-              key: ValueKey(_selectedIndex),
-              tween: Tween<double>(begin: 0, end: 1),
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              builder: (context, t, child) => Opacity(
-                opacity: t,
-                child: Transform.translate(
-                  offset: Offset(0, (1 - t) * 8),
-                  child: child,
-                ),
-              ),
+            child: AnimatedBuilder(
+              animation: _tabController,
+              builder: (context, child) {
+                final t = Curves.easeOutCubic.transform(_tabController.value);
+                return Opacity(
+                  opacity: t,
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - t) * 8),
+                    child: child,
+                  ),
+                );
+              },
               child: IndexedStack(
                 index: _selectedIndex,
                 children: pages,
@@ -332,8 +345,7 @@ class _AppShellState extends State<AppShell> {
                                 extended: true,
                                 minExtendedWidth: 216,
                                 selectedIndex: _selectedIndex,
-                                onDestinationSelected: (i) =>
-                                    setState(() => _selectedIndex = i),
+                                onDestinationSelected: _selectTab,
                                 destinations: [
                                   const NavigationRailDestination(
                                     icon: Icon(Icons.radar_outlined),
@@ -394,8 +406,7 @@ class _AppShellState extends State<AppShell> {
                   const Divider(height: 1),
                   NavigationBar(
                     selectedIndex: _selectedIndex,
-                    onDestinationSelected: (i) =>
-                        setState(() => _selectedIndex = i),
+                    onDestinationSelected: _selectTab,
                     destinations: [
                       const NavigationDestination(
                         icon: Icon(Icons.radar_outlined),
