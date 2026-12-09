@@ -17,9 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added `InternetRepository` (`app/lib/internet/internet_repository.dart`), `InternetShareCard` on the **Send** tab, and the **Internet Mode (Magic Wormhole)** toggle in **Settings**.
 - **App Icons:**
   - Generated and installed CroSharing app icons across iOS (`AppIcon.appiconset`), macOS (`AppIcon.appiconset`), Android (`mipmap-mdpi` through `mipmap-xxxhdpi`), and Windows (`app_icon.ico`), with master asset at `app/assets/icon.png`.
-- **UI Animations:**
+- **UI Animations & In-App Changelog:**
   - Added `PulseBeacon` scanning radar ring for empty scanning states (`NearbyTab`, `SendTab`).
   - Added smooth fade + slide tab transitions in `AppShell`, hover/press/entrance micro-interactions on `DeviceCard`, and interpolated progress bars + `AnimatedSwitcher` status pills on `TransferCard` and `StatusPill`.
+  - Added an in-app **Changelog & release notes** viewer (`changelog_sheet.dart`) in **Settings → About**.
+- **Custom Device Name & Save Folder:**
+  - Added **Rename this device** in **Settings** (`set_device_name`), persisted in SQLite and propagated live to `TransferEngine`, `pairing.Manager`, UDP multicast, and `BonsoirDiscoveryProvider`.
+  - Added **Choose receive folder** & **Reset to default** in **Settings** (`set_save_dir`), persisted in SQLite and applied to both LAN QUIC and Magic Wormhole transfers.
 
 ### Fixed
 - **Android Biometric Auth:** Changed `MainActivity` (`app/android/app/src/main/kotlin/com/crosharing/MainActivity.kt`) from `FlutterActivity` to `FlutterFragmentActivity` so `local_auth`'s `BiometricPrompt` works without failing with `no_fragment_activity`.
@@ -27,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Fixed `_StatusHeroCard` in `NearbyTab` so device name and local IP truncate cleanly on a single line and the status pill wraps below the IP on compact widths (`< 420 px`).
   - Wrapped `SegmentedButton` labels in `FittedBox(fit: BoxFit.scaleDown)` across `NearbyTab`, `DevicesTab`, and `SettingsTab` so segment labels never wrap onto two lines on narrow phones.
   - Centered the **QR Pair** card contents in `DevicesTab`.
+- **Tab & Dialog Lifecycle:** Fixed `_dependents.isEmpty` assertion by animating `AppShell` tab transitions via `AnimationController` without unmounting `IndexedStack`, and disposing `_RenameDeviceDialog`'s `TextEditingController` in its `State.dispose()`.
 - **CI & Cross-Platform Tests:**
   - Normalized `SanitizeRelativePath` in `core/proto/proto.go` to always return forward slashes (`/`) on Windows.
   - Fixed `TestBrowserDownloadWithPINAndUpload` keep-alive race on macOS by disabling HTTP keep-alives in `core/webshare/webshare_test.go`.
