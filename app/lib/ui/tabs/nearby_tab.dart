@@ -411,83 +411,109 @@ class _StatusHeroCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+        padding: const EdgeInsets.all(16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 420;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.radar_rounded,
-                    color: scheme.primary,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        deviceName,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
-                          letterSpacing: -0.2,
-                        ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Local IP: $ipsText',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: scheme.onSurfaceVariant,
-                          fontFamily: 'monospace',
-                        ),
+                      child: Icon(
+                        Icons.radar_rounded,
+                        color: scheme.primary,
+                        size: 22,
                       ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            deviceName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Local IP: $ipsText',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!compact) ...[
+                      const SizedBox(width: 8),
+                      StatusPill(label: pillText, color: pillColor),
                     ],
-                  ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Refresh local IPs',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      onPressed: onRefreshIps,
+                    ),
+                  ],
                 ),
-                StatusPill(label: pillText, color: pillColor),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: 'Refresh local IPs',
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  onPressed: onRefreshIps,
+                if (compact) ...[
+                  const SizedBox(height: 10),
+                  StatusPill(label: pillText, color: pillColor),
+                ],
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<VisibilityMode>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
+                    segments: VisibilityMode.values
+                        .map(
+                          (mode) => ButtonSegment(
+                            value: mode,
+                            label: Text(
+                              mode.label,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    selected: {visibility},
+                    onSelectionChanged: (s) {
+                      if (s.isNotEmpty) onVisibilityChanged(s.first);
+                    },
+                  ),
                 ),
               ],
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<VisibilityMode>(
-                showSelectedIcon: false,
-                segments: VisibilityMode.values
-                    .map(
-                      (mode) => ButtonSegment(
-                        value: mode,
-                        label: Text(
-                          mode.label,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    )
-                    .toList(),
-                selected: {visibility},
-                onSelectionChanged: (s) {
-                  if (s.isNotEmpty) onVisibilityChanged(s.first);
-                },
-              ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
