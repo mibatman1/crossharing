@@ -48,6 +48,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
   String? _coreError;
   String _saveDir = '';
   String _defaultSaveDir = '';
+  bool _superSpeed = false;
   ThemeMode _themeMode = ThemeMode.system;
   late String _deviceName;
 
@@ -92,6 +93,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
         if (savedDir != null && savedDir.isNotEmpty) {
           _saveDir = savedDir;
         }
+        _superSpeed = (pingRes['super_speed'] as bool?) ?? false;
       }
 
       final goProvider = GoDiscoveryProvider(core);
@@ -217,6 +219,15 @@ class _CroSharingAppState extends State<CroSharingApp> {
     }
   }
 
+  void _updateSuperSpeed(bool enabled) {
+    final core = _core;
+    if (core == null) return;
+    final resp = core.call('set_super_speed', {'enabled': enabled});
+    if (resp['ok'] == true && mounted) {
+      setState(() => _superSpeed = enabled);
+    }
+  }
+
   @override
   void dispose() {
     _trayService?.dispose();
@@ -257,6 +268,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
         onDeviceNameChanged: _updateDeviceName,
         onSaveDirChanged: _updateSaveDir,
+        superSpeed: _superSpeed,
+        onSuperSpeedChanged: _updateSuperSpeed,
         onAddManualPeer: _goProvider?.addManualPeer,
         coreError: _coreError,
       ),

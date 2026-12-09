@@ -25,9 +25,11 @@ import (
 )
 
 const (
-	chunkBytes         = 1024 * 1024 // 1 MiB pipelined read/write buffer
-	maxConcurrentFiles = 8           // Up to 8 unidirectional file streams at once
-	maxTextBytes       = 1 << 20     // 1 MiB cap for clipboard/text sharing
+	chunkBytes              = 1024 * 1024 // 1 MiB pipelined read/write buffer
+	maxConcurrentFiles      = 8           // Up to 8 unidirectional file streams at once
+	maxTextBytes            = 1 << 20     // 1 MiB cap for clipboard/text sharing
+	superSpeedMinBytes      = 8 << 20     // 8 MiB threshold for multi-connection striping
+	defaultSuperSpeedStripe = 4           // 4 parallel QUIC connections in Super Speed mode
 )
 
 // EventSink receives transfer lifecycle events (Observer pattern).
@@ -67,10 +69,12 @@ type TransferEngine struct {
 	listener *quic.Listener
 	port     int
 
-	mu      sync.Mutex
-	pending map[string]*pendingDecision
-	active  map[string]context.CancelFunc
-	cancel  context.CancelFunc
+	mu             sync.Mutex
+	superSpeed     bool
+	pending        map[string]*pendingDecision
+	active         map[string]context.CancelFunc
+	cancel         context.CancelFunc
+	stripeSessions sync.Map // transferID -> *stripeSession
 }
 
 // NewTransferEngine creates an engine with an Ed25519 identity and optional Store.
@@ -133,6 +137,20 @@ func (te *TransferEngine) SetDeviceName(name string) {
 	te.mu.Lock()
 	te.cfg.DeviceName = name
 	te.mu.Unlock()
+}
+
+// SetSuperSpeed enables or disables opt-in multi-connection QUIC striping.
+func (te *TransferEngine) SetSuperSpeed(enabled bool) {
+	te.mu.Lock()
+	te.superSpeed = enabled
+	te.mu.Unlock()
+}
+
+// SuperSpeed returns whether multi-connection QUIC striping is enabled.
+func (te *TransferEngine) SuperSpeed() bool {
+	te.mu.Lock()
+	defer te.mu.Unlock()
+	return te.superSpeed
 }
 
 // SetPairHandler attaches a handler for incoming QR/code pairing requests.
@@ -406,11 +424,13 @@ func (te *TransferEngine) runSendItems(
 	for i, e := range entries {
 		offerFiles[i] = e.info
 	}
+	useSuperSpeed := te.SuperSpeed() && len(entries) == 1 && entries[0].info.Size >= superSpeedMinBytes
 	if err := proto.WriteControl(ctrl, proto.MsgOffer, proto.Offer{
 		TransferID: tidHex,
 		Kind:       "files",
 		Files:      offerFiles,
 		TotalSize:  totalSize,
+		SuperSpeed: useSuperSpeed,
 	}); err != nil {
 		fail(err)
 		return
@@ -492,11 +512,62 @@ func (te *TransferEngine) runSendItems(
 	}()
 
 	// 3. Stream up to maxConcurrentFiles files concurrently.
+	var lastEmitUnix atomic.Int64
+	if accept.Stripes > 1 && len(entries) == 1 && startBlocks[entries[0].info.FileID] == 0 {
+		digest, err := te.sendFileStriped(connCtx, addr, peerFP, tidHex, entries[0], accept.Stripes, func(delta int64) {
+			done := totalDone.Add(delta)
+			now := time.Now().UnixMilli()
+			prev := lastEmitUnix.Load()
+			if now-prev >= 120 || done >= totalSize {
+				if lastEmitUnix.CompareAndSwap(prev, now) {
+					te.emit("transfer_progress", map[string]any{
+						"transfer_id": tidHex,
+						"direction":   "send",
+						"peer_name":   peerHello.DeviceName,
+						"file_name":   displayName,
+						"file_count":  len(entries),
+						"bytes_done":  done,
+						"total_bytes": totalSize,
+						"status":      "sending",
+						"sas":         sasStr,
+					})
+				}
+			}
+		})
+		if err != nil {
+			fail(err)
+			return
+		}
+		ctrlMu.Lock()
+		err = proto.WriteControl(ctrl, proto.MsgFileDone, proto.FileDone{
+			FileID: entries[0].info.FileID,
+			Blake3: digest,
+		})
+		ctrlMu.Unlock()
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := <-ctrlDone; err != nil {
+			fail(err)
+			return
+		}
+		te.recordHistory(tidHex, "send", peerHello.DeviceName, "complete", totalSize, len(entries), time.Now().Unix())
+		te.emit("transfer_complete", map[string]any{
+			"transfer_id": tidHex,
+			"direction":   "send",
+			"peer_name":   peerHello.DeviceName,
+			"file_name":   displayName,
+			"file_count":  len(entries),
+			"total_bytes": totalSize,
+		})
+		return
+	}
+
 	sem := make(chan struct{}, maxConcurrentFiles)
 	var wg sync.WaitGroup
 	var firstErr error
 	var errMu sync.Mutex
-	var lastEmitUnix atomic.Int64
 
 	for _, entry := range entries {
 		startBlock := startBlocks[entry.info.FileID]
@@ -748,6 +819,13 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 		te.handleIncomingText(ctrl, peerHello, peerFP, offerEnv)
 		return
 	}
+	if offerEnv.Type == proto.MsgStripeJoin {
+		var join proto.StripeJoin
+		if err := cbor.Unmarshal(offerEnv.Payload, &join); err == nil {
+			te.handleIncomingStripe(parent, conn, peerFP, join)
+		}
+		return
+	}
 	if offerEnv.Type != proto.MsgOffer {
 		return
 	}
@@ -885,10 +963,33 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 		bitmaps[f.FileID] = bm
 	}
 
+	stripes := 0
+	var sSess *stripeSession
+	if offer.SuperSpeed && len(offer.Files) == 1 && offer.Files[0].Size >= superSpeedMinBytes {
+		f0 := offer.Files[0]
+		nb := numBlocksForSize(f0.Size, f0.BlockSize)
+		if bitmaps[f0.FileID].FirstMissing(nb) == 0 {
+			stripes = defaultSuperSpeedStripe
+			partPath := partialFilePath(saveDir, offer.TransferID, f0.FileID)
+			outFile, openErr := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+			if openErr != nil {
+				fail(openErr)
+				return
+			}
+			sSess = newStripeSession(txCtx, peerFP, f0, outFile, bitmaps[f0.FileID], stripes)
+			te.stripeSessions.Store(offer.TransferID, sSess)
+			defer func() {
+				te.stripeSessions.Delete(offer.TransferID)
+				_ = outFile.Close()
+			}()
+		}
+	}
+
 	if err := proto.WriteControl(ctrl, proto.MsgAccept, proto.Accept{
 		TransferID: offer.TransferID,
 		FileIDs:    fileIDs,
 		Resume:     resumeMap,
+		Stripes:    stripes,
 	}); err != nil {
 		fail(err)
 		return
@@ -936,51 +1037,84 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 	var streamErrMu sync.Mutex
 	var computedHashes sync.Map
 
-	for i := 0; i < streamsNeeded; i++ {
-		stream, err := conn.AcceptUniStream(txCtx)
-		if err != nil {
+	if sSess != nil {
+		sSess.setOnBytes(func(delta int64) {
+			done := totalDone.Add(delta)
+			now := time.Now().UnixMilli()
+			prev := lastEmitUnix.Load()
+			if now-prev >= 120 || done >= offer.TotalSize {
+				if lastEmitUnix.CompareAndSwap(prev, now) {
+					te.emit("transfer_progress", map[string]any{
+						"transfer_id": offer.TransferID,
+						"direction":   "receive",
+						"peer_name":   peerHello.DeviceName,
+						"file_name":   displayName,
+						"file_count":  len(offer.Files),
+						"bytes_done":  done,
+						"total_bytes": offer.TotalSize,
+						"status":      "receiving",
+						"sas":         sasStr,
+					})
+				}
+			}
+		})
+		sSess.wg.Wait()
+		if err := sSess.err(); err != nil {
 			fail(err)
 			return
 		}
-		streamWg.Add(1)
-		go func(s *quic.ReceiveStream) {
-			defer streamWg.Done()
-			if err := te.receiveOneFileStream(
-				txCtx, s, offer.TransferID, saveDir, fileByID, bitmaps,
-				&ctrlMu, ctrl, &computedHashes, func(delta int64) {
-					done := totalDone.Add(delta)
-					now := time.Now().UnixMilli()
-					prev := lastEmitUnix.Load()
-					if now-prev >= 120 || done >= offer.TotalSize {
-						if lastEmitUnix.CompareAndSwap(prev, now) {
-							te.emit("transfer_progress", map[string]any{
-								"transfer_id": offer.TransferID,
-								"direction":   "receive",
-								"peer_name":   peerHello.DeviceName,
-								"file_name":   displayName,
-								"file_count":  len(offer.Files),
-								"bytes_done":  done,
-								"total_bytes": offer.TotalSize,
-								"status":      "receiving",
-								"sas":         sasStr,
-							})
-						}
-					}
-				},
-			); err != nil {
-				streamErrMu.Lock()
-				if streamErr == nil {
-					streamErr = err
-				}
-				streamErrMu.Unlock()
+		if err := sSess.outFile.Sync(); err != nil {
+			fail(err)
+			return
+		}
+		_ = sSess.outFile.Close()
+	} else {
+		for i := 0; i < streamsNeeded; i++ {
+			stream, err := conn.AcceptUniStream(txCtx)
+			if err != nil {
+				fail(err)
+				return
 			}
-		}(stream)
-	}
+			streamWg.Add(1)
+			go func(s *quic.ReceiveStream) {
+				defer streamWg.Done()
+				if err := te.receiveOneFileStream(
+					txCtx, s, offer.TransferID, saveDir, fileByID, bitmaps,
+					&ctrlMu, ctrl, &computedHashes, func(delta int64) {
+						done := totalDone.Add(delta)
+						now := time.Now().UnixMilli()
+						prev := lastEmitUnix.Load()
+						if now-prev >= 120 || done >= offer.TotalSize {
+							if lastEmitUnix.CompareAndSwap(prev, now) {
+								te.emit("transfer_progress", map[string]any{
+									"transfer_id": offer.TransferID,
+									"direction":   "receive",
+									"peer_name":   peerHello.DeviceName,
+									"file_name":   displayName,
+									"file_count":  len(offer.Files),
+									"bytes_done":  done,
+									"total_bytes": offer.TotalSize,
+									"status":      "receiving",
+									"sas":         sasStr,
+								})
+							}
+						}
+					},
+				); err != nil {
+					streamErrMu.Lock()
+					if streamErr == nil {
+						streamErr = err
+					}
+					streamErrMu.Unlock()
+				}
+			}(stream)
+		}
 
-	streamWg.Wait()
-	if streamErr != nil {
-		fail(streamErr)
-		return
+		streamWg.Wait()
+		if streamErr != nil {
+			fail(streamErr)
+			return
+		}
 	}
 
 	// Wait for all FILE_DONE messages, verify each file's whole-file BLAKE3, and finalize.

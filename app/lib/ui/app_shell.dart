@@ -37,6 +37,8 @@ class AppShell extends StatefulWidget {
     required this.onThemeModeChanged,
     this.onDeviceNameChanged,
     this.onSaveDirChanged,
+    this.superSpeed = false,
+    this.onSuperSpeedChanged,
     this.onAddManualPeer,
     this.coreError,
   });
@@ -56,6 +58,8 @@ class AppShell extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<String>? onDeviceNameChanged;
   final ValueChanged<String>? onSaveDirChanged;
+  final bool superSpeed;
+  final ValueChanged<bool>? onSuperSpeedChanged;
   final AddManualPeerFn? onAddManualPeer;
   final String? coreError;
 
@@ -274,6 +278,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             onThemeModeChanged: widget.onThemeModeChanged,
             onDeviceNameChanged: widget.onDeviceNameChanged,
             onSaveDirChanged: widget.onSaveDirChanged,
+            superSpeed: widget.superSpeed,
+            onSuperSpeedChanged: widget.onSuperSpeedChanged,
           ),
         ];
 

@@ -203,6 +203,9 @@ func (e *Engine) Init(configJSON string) error {
 		DeviceType: cfg.DeviceType,
 		SaveDir:    cfg.SaveDir,
 	}, id, st, e)
+	if ssVal, getErr := st.GetSetting("super_speed_enabled"); getErr == nil && ssVal == "true" {
+		te.SetSuperSpeed(true)
+	}
 
 	pm := pairing.NewManager(cfg.DeviceID, cfg.DeviceName, cfg.DeviceType, id, st, func(dev store.TrustedDevice) {
 		e.emit("peer_paired", dev)
@@ -316,6 +319,7 @@ func (e *Engine) Call(requestJSON string) string {
 				"device_id":   cfg.DeviceID,
 				"device_name": cfg.DeviceName,
 				"save_dir":    cfg.SaveDir,
+				"super_speed": te != nil && te.SuperSpeed(),
 				"listen_port": cfg.ListenPort,
 				"fingerprint": fp,
 				"visibility":  vis,
@@ -710,6 +714,26 @@ func (e *Engine) Call(requestJSON string) string {
 			wh.SetSaveDir(dir)
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"save_dir": dir}})
+	case "set_super_speed":
+		var p struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid set_super_speed params"})
+		}
+		if st != nil {
+			val := "false"
+			if p.Enabled {
+				val = "true"
+			}
+			if err := st.SetSetting("super_speed_enabled", val); err != nil {
+				return marshalResp(Response{OK: false, Error: err.Error()})
+			}
+		}
+		if te != nil {
+			te.SetSuperSpeed(p.Enabled)
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"enabled": p.Enabled}})
 	case "set_internet_mode":
 		var p struct {
 			Enabled bool `json:"enabled"`

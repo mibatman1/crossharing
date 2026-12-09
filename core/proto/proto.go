@@ -41,9 +41,10 @@ const (
 	MsgPairQR   = "PAIR_QR"
 	MsgPairCode = "PAIR_CODE"
 	MsgPairMsg   = "PAIR_MSG"
-	MsgPairDone  = "PAIR_DONE"
-	MsgPairFail  = "PAIR_FAIL"
-	MsgTrustSync = "TRUST_SYNC"
+	MsgPairDone   = "PAIR_DONE"
+	MsgPairFail   = "PAIR_FAIL"
+	MsgTrustSync  = "TRUST_SYNC"
+	MsgStripeJoin = "STRIPE_JOIN"
 )
 
 // Envelope wraps every CBOR control message on stream 0.
@@ -76,6 +77,7 @@ type Offer struct {
 	Kind       string     `cbor:"kind"` // "files" | "text"
 	Files      []FileInfo `cbor:"files"`
 	TotalSize  int64      `cbor:"total"`
+	SuperSpeed bool       `cbor:"ss,omitempty"`
 }
 
 // TextPayload carries clipboard/text content (up to 1 MB) over the control stream.
@@ -89,6 +91,15 @@ type Accept struct {
 	TransferID string            `cbor:"tid"`
 	FileIDs    []uint32          `cbor:"fids"`
 	Resume     map[uint32][]byte `cbor:"resume,omitempty"`
+	Stripes    int               `cbor:"st,omitempty"`
+}
+
+// StripeJoin attaches a secondary QUIC connection to an active Super Speed transfer.
+type StripeJoin struct {
+	TransferID   string `cbor:"tid"`
+	FileID       uint32 `cbor:"fid"`
+	StripeIndex  uint32 `cbor:"si"`
+	TotalStripes uint32 `cbor:"ts"`
 }
 
 // Decline rejects an incoming offer.
@@ -227,6 +238,24 @@ func ReadFileHeader(r io.Reader) (version uint8, transferID [16]byte, fileID, st
 	fileID = binary.BigEndian.Uint32(hdr[17:21])
 	startBlock = binary.BigEndian.Uint32(hdr[21:25])
 	return version, transferID, fileID, startBlock, nil
+}
+
+// WriteStripeBlockHeader writes an 8-byte header (blockIndex + dataLen) before a striped block.
+func WriteStripeBlockHeader(w io.Writer, blockIdx, dataLen uint32) error {
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], blockIdx)
+	binary.BigEndian.PutUint32(hdr[4:8], dataLen)
+	_, err := w.Write(hdr[:])
+	return err
+}
+
+// ReadStripeBlockHeader reads an 8-byte striped block header.
+func ReadStripeBlockHeader(r io.Reader) (blockIdx, dataLen uint32, err error) {
+	var hdr [8]byte
+	if _, err = io.ReadFull(r, hdr[:]); err != nil {
+		return 0, 0, err
+	}
+	return binary.BigEndian.Uint32(hdr[0:4]), binary.BigEndian.Uint32(hdr[4:8]), nil
 }
 
 var windowsReserved = map[string]bool{

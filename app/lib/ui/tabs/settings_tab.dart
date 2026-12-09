@@ -28,6 +28,8 @@ class SettingsTab extends StatelessWidget {
     required this.onThemeModeChanged,
     this.onDeviceNameChanged,
     this.onSaveDirChanged,
+    this.superSpeed = false,
+    this.onSuperSpeedChanged,
   });
 
   final String deviceName;
@@ -42,6 +44,8 @@ class SettingsTab extends StatelessWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<String>? onDeviceNameChanged;
   final ValueChanged<String>? onSaveDirChanged;
+  final bool superSpeed;
+  final ValueChanged<bool>? onSuperSpeedChanged;
 
   Future<void> _editDeviceName(BuildContext context) async {
     final updated = await showDialog<String>(
@@ -202,6 +206,24 @@ class SettingsTab extends StatelessWidget {
             ),
           ),
         ),
+        if (onSuperSpeedChanged != null) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: SwitchListTile(
+              secondary: const Icon(Icons.bolt_rounded),
+              title: const Text(
+                'Super Speed Sharing (4× QUIC)',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Use 4 parallel QUIC connections with 4 MiB block striping for large files (≥ 8 MiB)',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: superSpeed,
+              onChanged: onSuperSpeedChanged,
+            ),
+          ),
+        ],
         if (security != null) ...[
           const SizedBox(height: 12),
           Card(
