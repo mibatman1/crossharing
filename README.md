@@ -12,7 +12,7 @@ Serverless, end-to-end encrypted local file sharing for **Windows, macOS, iOS/iP
 - **Biometric App Lock & OS Integrations:** Face ID / Touch ID / Windows Hello (`local_auth`), desktop menu bar / tray, and Android/iOS share-in.
 
 ## Development
-See [docs/SPEC.md](docs/SPEC.md) and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
+See [CHANGELOG.md](CHANGELOG.md), [docs/SPEC.md](docs/SPEC.md), and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
 ```zsh
 # Go core
