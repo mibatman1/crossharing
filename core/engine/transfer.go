@@ -893,6 +893,7 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 	var streamWg sync.WaitGroup
 	var streamErr error
 	var streamErrMu sync.Mutex
+	var computedHashes sync.Map
 
 	for i := 0; i < streamsNeeded; i++ {
 		stream, err := conn.AcceptUniStream(txCtx)
@@ -905,7 +906,7 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 			defer streamWg.Done()
 			if err := te.receiveOneFileStream(
 				txCtx, s, offer.TransferID, saveDir, fileByID, bitmaps,
-				&ctrlMu, ctrl, func(delta int64) {
+				&ctrlMu, ctrl, &computedHashes, func(delta int64) {
 					done := totalDone.Add(delta)
 					now := time.Now().UnixMilli()
 					prev := lastEmitUnix.Load()
@@ -958,10 +959,16 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 	var lastSavedPath string
 	for _, f := range offer.Files {
 		partPath := partialFilePath(saveDir, offer.TransferID, f.FileID)
-		actual, err := hashWholeFile(partPath)
-		if err != nil {
-			fail(err)
-			return
+		var actual string
+		if v, ok := computedHashes.Load(f.FileID); ok {
+			actual = v.(string)
+		} else {
+			var err error
+			actual, err = hashWholeFile(partPath)
+			if err != nil {
+				fail(err)
+				return
+			}
 		}
 		expected := doneHashes[f.FileID]
 		if actual != expected {
@@ -1070,6 +1077,7 @@ func (te *TransferEngine) receiveOneFileStream(
 	bitmaps map[uint32]*store.Bitmap,
 	ctrlMu *sync.Mutex,
 	ctrl *quic.Stream,
+	computedHashes *sync.Map,
 	onBytes func(delta int64),
 ) error {
 	ver, _, fileID, startBlock, err := proto.ReadFileHeader(stream)
@@ -1093,35 +1101,48 @@ func (te *TransferEngine) receiveOneFileStream(
 	}
 	defer outFile.Close()
 
+	hasher := blake3.New()
 	offset := int64(startBlock) * blockSize
-	if _, err := outFile.Seek(offset, io.SeekStart); err != nil {
-		return err
+	if offset > 0 {
+		if _, err := io.CopyN(hasher, outFile, offset); err != nil {
+			return err
+		}
 	}
 
 	buf := make([]byte, chunkBytes)
 	currentBlock := startBlock
 	var bytesInBlock int64
 
-	persistBlock := func(blkIdx uint32) {
-		bm.SetBlock(int(blkIdx))
-		if te.store != nil {
-			_ = te.store.SavePartial(store.PartialRecord{
-				TransferID:     transferID,
-				FileID:         fileID,
-				PartPath:       partPath,
-				BlockSize:      uint32(blockSize),
-				TotalBytes:     fInfo.Size,
-				FirstBlockHash: fInfo.FirstBlockHash,
-				Bitmap:         bm.Bytes(),
+	persistCh := make(chan uint32, 64)
+	var persistWg sync.WaitGroup
+	persistWg.Add(1)
+	go func() {
+		defer persistWg.Done()
+		for blkIdx := range persistCh {
+			bm.SetBlock(int(blkIdx))
+			if te.store != nil {
+				_ = te.store.SavePartial(store.PartialRecord{
+					TransferID:     transferID,
+					FileID:         fileID,
+					PartPath:       partPath,
+					BlockSize:      uint32(blockSize),
+					TotalBytes:     fInfo.Size,
+					FirstBlockHash: fInfo.FirstBlockHash,
+					Bitmap:         bm.Bytes(),
+				})
+			}
+			ctrlMu.Lock()
+			_ = proto.WriteControl(ctrl, proto.MsgBlockAck, proto.BlockAck{
+				FileID:     fileID,
+				BlockIndex: blkIdx,
 			})
+			ctrlMu.Unlock()
 		}
-		ctrlMu.Lock()
-		_ = proto.WriteControl(ctrl, proto.MsgBlockAck, proto.BlockAck{
-			FileID:     fileID,
-			BlockIndex: blkIdx,
-		})
-		ctrlMu.Unlock()
-	}
+	}()
+	defer func() {
+		close(persistCh)
+		persistWg.Wait()
+	}()
 
 	for {
 		if ctx.Err() != nil {
@@ -1129,13 +1150,15 @@ func (te *TransferEngine) receiveOneFileStream(
 		}
 		n, readErr := stream.Read(buf)
 		if n > 0 {
-			if _, err := outFile.Write(buf[:n]); err != nil {
+			chunk := buf[:n]
+			if _, err := outFile.Write(chunk); err != nil {
 				return err
 			}
+			_, _ = hasher.Write(chunk)
 			onBytes(int64(n))
 			bytesInBlock += int64(n)
 			for bytesInBlock >= blockSize {
-				persistBlock(currentBlock)
+				persistCh <- currentBlock
 				currentBlock++
 				bytesInBlock -= blockSize
 			}
@@ -1149,8 +1172,9 @@ func (te *TransferEngine) receiveOneFileStream(
 	}
 
 	if bytesInBlock > 0 || fInfo.Size == 0 {
-		persistBlock(currentBlock)
+		persistCh <- currentBlock
 	}
+	computedHashes.Store(fileID, hex.EncodeToString(hasher.Sum(nil)))
 	return outFile.Sync()
 }
 
