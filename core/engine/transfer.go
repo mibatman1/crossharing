@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	chunkBytes         = 512 * 1024 // 512 KiB read/write buffer
-	maxConcurrentFiles = 8          // Up to 8 unidirectional file streams at once
-	maxTextBytes       = 1 << 20    // 1 MiB cap for clipboard/text sharing
+	chunkBytes         = 1024 * 1024 // 1 MiB pipelined read/write buffer
+	maxConcurrentFiles = 8           // Up to 8 unidirectional file streams at once
+	maxTextBytes       = 1 << 20     // 1 MiB cap for clipboard/text sharing
 )
 
 // EventSink receives transfer lifecycle events (Observer pattern).
@@ -626,26 +626,67 @@ func (te *TransferEngine) sendOneFileStream(
 		return "", err
 	}
 
-	buf := make([]byte, chunkBytes)
-	for {
+	// Pipeline disk reads + BLAKE3 hashing concurrently with QUIC stream writes.
+	const poolSize = 4
+	freeCh := make(chan []byte, poolSize)
+	for i := 0; i < poolSize; i++ {
+		freeCh <- make([]byte, chunkBytes)
+	}
+	type chunkMsg struct {
+		buf []byte
+		n   int
+		err error
+	}
+	dataCh := make(chan chunkMsg, poolSize)
+
+	go func() {
+		defer close(dataCh)
+		for {
+			var b []byte
+			select {
+			case b = <-freeCh:
+			case <-ctx.Done():
+				return
+			}
+			n, readErr := f.Read(b)
+			if n > 0 {
+				_, _ = hasher.Write(b[:n])
+				select {
+				case dataCh <- chunkMsg{buf: b, n: n}:
+				case <-ctx.Done():
+					return
+				}
+			} else {
+				freeCh <- b
+			}
+			if readErr == io.EOF {
+				return
+			}
+			if readErr != nil {
+				select {
+				case dataCh <- chunkMsg{err: readErr}:
+				case <-ctx.Done():
+				}
+				return
+			}
+		}
+	}()
+
+	for msg := range dataCh {
+		if msg.err != nil {
+			return "", msg.err
+		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		n, readErr := f.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, err := stream.Write(chunk); err != nil {
-				return "", err
-			}
-			_, _ = hasher.Write(chunk)
-			onBytes(int64(n))
+		if _, err := stream.Write(msg.buf[:msg.n]); err != nil {
+			return "", err
 		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return "", readErr
-		}
+		onBytes(int64(msg.n))
+		freeCh <- msg.buf
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	if err := stream.Close(); err != nil {
 		return "", err
@@ -1109,7 +1150,6 @@ func (te *TransferEngine) receiveOneFileStream(
 		}
 	}
 
-	buf := make([]byte, chunkBytes)
 	currentBlock := startBlock
 	var bytesInBlock int64
 
@@ -1144,31 +1184,81 @@ func (te *TransferEngine) receiveOneFileStream(
 		persistWg.Wait()
 	}()
 
+	// Pipeline QUIC stream reads concurrently with disk writes + BLAKE3 hashing.
+	const poolSize = 4
+	freeCh := make(chan []byte, poolSize)
+	for i := 0; i < poolSize; i++ {
+		freeCh <- make([]byte, chunkBytes)
+	}
+	type rxChunk struct {
+		buf []byte
+		n   int
+	}
+	rxCh := make(chan rxChunk, poolSize)
+	var writeErr error
+	var writeWg sync.WaitGroup
+	writeWg.Add(1)
+	go func() {
+		defer writeWg.Done()
+		for msg := range rxCh {
+			if writeErr == nil {
+				chunk := msg.buf[:msg.n]
+				if _, err := outFile.Write(chunk); err != nil {
+					writeErr = err
+				} else {
+					_, _ = hasher.Write(chunk)
+					onBytes(int64(msg.n))
+					bytesInBlock += int64(msg.n)
+					for bytesInBlock >= blockSize {
+						persistCh <- currentBlock
+						currentBlock++
+						bytesInBlock -= blockSize
+					}
+				}
+			}
+			freeCh <- msg.buf
+		}
+	}()
+
 	for {
 		if ctx.Err() != nil {
+			close(rxCh)
+			writeWg.Wait()
 			return ctx.Err()
 		}
-		n, readErr := stream.Read(buf)
+		var b []byte
+		select {
+		case b = <-freeCh:
+		case <-ctx.Done():
+			close(rxCh)
+			writeWg.Wait()
+			return ctx.Err()
+		}
+		n, readErr := stream.Read(b)
 		if n > 0 {
-			chunk := buf[:n]
-			if _, err := outFile.Write(chunk); err != nil {
-				return err
+			select {
+			case rxCh <- rxChunk{buf: b, n: n}:
+			case <-ctx.Done():
+				close(rxCh)
+				writeWg.Wait()
+				return ctx.Err()
 			}
-			_, _ = hasher.Write(chunk)
-			onBytes(int64(n))
-			bytesInBlock += int64(n)
-			for bytesInBlock >= blockSize {
-				persistCh <- currentBlock
-				currentBlock++
-				bytesInBlock -= blockSize
-			}
+		} else {
+			freeCh <- b
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
+			close(rxCh)
+			writeWg.Wait()
 			return readErr
 		}
+	}
+	close(rxCh)
+	writeWg.Wait()
+	if writeErr != nil {
+		return writeErr
 	}
 
 	if bytesInBlock > 0 || fInfo.Size == 0 {
