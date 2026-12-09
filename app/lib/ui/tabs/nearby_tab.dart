@@ -137,6 +137,7 @@ class NearbyTab extends StatelessWidget {
         else if (peers.isEmpty)
           EmptyStateCard(
             icon: Icons.wifi_tethering_rounded,
+            animate: true,
             title: 'Scanning local Wi-Fi...',
             subtitle:
                 'Open CroSharing on another device on the same network.\nIf your router isolates devices, connect directly by IP.',

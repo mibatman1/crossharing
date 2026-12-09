@@ -258,9 +258,22 @@ class _AppShellState extends State<AppShell> {
         final content = Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 960),
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: pages,
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(_selectedIndex),
+              tween: Tween<double>(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              builder: (context, t, child) => Opacity(
+                opacity: t,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - t) * 8),
+                  child: child,
+                ),
+              ),
+              child: IndexedStack(
+                index: _selectedIndex,
+                children: pages,
+              ),
             ),
           ),
         );

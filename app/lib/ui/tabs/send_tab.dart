@@ -320,6 +320,7 @@ class _SendTabState extends State<SendTab> {
         if (peers.isEmpty)
           const EmptyStateCard(
             icon: Icons.devices_other_rounded,
+            animate: true,
             title: 'No nearby recipients yet',
             subtitle:
                 'Devices on the same Wi-Fi will appear here automatically.',

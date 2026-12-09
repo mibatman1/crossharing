@@ -114,10 +114,14 @@ class TransferCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                 ],
-                StatusPill(
-                  label: badgeText,
-                  color: badgeColor,
-                  showDot: item.isActive,
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: StatusPill(
+                    key: ValueKey(badgeText),
+                    label: badgeText,
+                    color: badgeColor,
+                    showDot: item.isActive,
+                  ),
                 ),
                 if (onCancel != null) ...[
                   const SizedBox(width: 4),
@@ -133,14 +137,24 @@ class TransferCard extends StatelessWidget {
             const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                minHeight: 5,
-                value: item.status == TransferStatus.waitingAccept
-                    ? null
-                    : item.progress,
-                backgroundColor: scheme.surfaceContainerLow,
-                color: badgeColor,
-              ),
+              child: item.status == TransferStatus.waitingAccept
+                  ? LinearProgressIndicator(
+                      minHeight: 5,
+                      value: null,
+                      backgroundColor: scheme.surfaceContainerLow,
+                      color: badgeColor,
+                    )
+                  : TweenAnimationBuilder<double>(
+                      tween: Tween<double>(end: item.progress.clamp(0.0, 1.0)),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, value, _) => LinearProgressIndicator(
+                        minHeight: 5,
+                        value: value,
+                        backgroundColor: scheme.surfaceContainerLow,
+                        color: badgeColor,
+                      ),
+                    ),
             ),
             const SizedBox(height: 8),
             Text(

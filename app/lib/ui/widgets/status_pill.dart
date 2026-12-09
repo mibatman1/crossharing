@@ -18,7 +18,9 @@ class StatusPill extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final tone = color ?? scheme.primary;
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: tone.withValues(alpha: 0.10),

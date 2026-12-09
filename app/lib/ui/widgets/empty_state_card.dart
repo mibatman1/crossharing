@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'pulse_beacon.dart';
+
 /// Minimal empty-state card used when no peers, transfers, or paired devices exist yet.
 class EmptyStateCard extends StatelessWidget {
   const EmptyStateCard({
@@ -8,12 +10,14 @@ class EmptyStateCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.action,
+    this.animate = false,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final Widget? action;
+  final bool animate;
 
   @override
   Widget build(BuildContext context) {
@@ -24,17 +28,12 @@ class EmptyStateCard extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: scheme.outlineVariant),
-              ),
-              child: Icon(icon, size: 22, color: scheme.onSurfaceVariant),
+            PulseBeacon(
+              icon: icon,
+              color: animate ? scheme.primary : scheme.onSurfaceVariant,
+              animate: animate,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Text(
               title,
               textAlign: TextAlign.center,

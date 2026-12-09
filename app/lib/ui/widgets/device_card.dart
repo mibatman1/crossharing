@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../../discovery/peer.dart';
 import 'status_pill.dart';
 
-/// Crisp card representing one nearby CroSharing device.
-class DeviceCard extends StatelessWidget {
+/// Crisp card representing one nearby CroSharing device with hover & press animations.
+class DeviceCard extends StatefulWidget {
   const DeviceCard({
     super.key,
     required this.peer,
@@ -19,6 +19,14 @@ class DeviceCard extends StatelessWidget {
   final bool isTrusted;
   final bool isMine;
   final String? actionLabel;
+
+  @override
+  State<DeviceCard> createState() => _DeviceCardState();
+}
+
+class _DeviceCardState extends State<DeviceCard> {
+  bool _hovered = false;
+  bool _pressed = false;
 
   IconData _iconForType(String type) {
     switch (type) {
@@ -36,16 +44,44 @@ class DeviceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final trusted = isTrusted || peer.isTrusted;
+    final peer = widget.peer;
+    final trusted = widget.isTrusted || peer.isTrusted;
 
-    return Semantics(
-      button: true,
-      label: 'Send to ${peer.name} at ${peer.ip}',
-      child: Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1 - t) * 10),
+          child: child,
+        ),
+      ),
+      child: Semantics(
+        button: true,
+        label: 'Send to ${peer.name} at ${peer.ip}',
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: AnimatedScale(
+            scale: _pressed ? 0.985 : 1.0,
+            duration: const Duration(milliseconds: 110),
+            curve: Curves.easeOutCubic,
+            child: Card(
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: _hovered
+                      ? scheme.primary.withValues(alpha: 0.45)
+                      : scheme.outlineVariant,
+                ),
+              ),
+              child: InkWell(
+                onTap: widget.onTap,
+                onHighlightChanged: (v) => setState(() => _pressed = v),
+                child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
@@ -81,7 +117,7 @@ class DeviceCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (isMine) ...[
+                        if (widget.isMine) ...[
                           const SizedBox(width: 8),
                           const StatusPill(
                             label: 'Mine',
@@ -111,10 +147,10 @@ class DeviceCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              if (actionLabel != null)
+              if (widget.actionLabel != null)
                 FilledButton.tonal(
-                  onPressed: onTap,
-                  child: Text(actionLabel!),
+                  onPressed: widget.onTap,
+                  child: Text(widget.actionLabel!),
                 )
               else
                 Icon(
@@ -126,6 +162,9 @@ class DeviceCard extends StatelessWidget {
           ),
         ),
       ),
+    ),
+    ),
+    ),
     ),
     );
   }
