@@ -278,44 +278,50 @@ class _DevicesTabState extends State<DevicesTab> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                const Text(
-                  'Scan or copy this device\'s QR link',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 14),
-                if (repo.qrUri.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: scheme.outlineVariant),
+          child: SizedBox(
+            width: double.infinity,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  const Text(
+                    'Scan or copy this device\'s QR link',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 14),
+                  if (repo.qrUri.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: QrImageView(data: repo.qrUri, size: 176),
                     ),
-                    child: QrImageView(data: repo.qrUri, size: 176),
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    repo.fingerprint,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
-                const SizedBox(height: 12),
-                SelectableText(
-                  repo.fingerprint,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant,
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy pairing link'),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: repo.qrUri));
+                      _notify('Pairing link copied to clipboard');
+                    },
                   ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                  label: const Text('Copy pairing link'),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: repo.qrUri));
-                    _notify('Pairing link copied to clipboard');
-                  },
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
