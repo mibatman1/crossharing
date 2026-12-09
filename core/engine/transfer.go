@@ -128,6 +128,13 @@ func (te *TransferEngine) SetSaveDir(dir string) {
 	te.mu.Unlock()
 }
 
+// SetDeviceName updates the advertised device name for future transfers.
+func (te *TransferEngine) SetDeviceName(name string) {
+	te.mu.Lock()
+	te.cfg.DeviceName = name
+	te.mu.Unlock()
+}
+
 // SetPairHandler attaches a handler for incoming QR/code pairing requests.
 func (te *TransferEngine) SetPairHandler(ph PairHandler) {
 	te.mu.Lock()

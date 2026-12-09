@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,6 +177,13 @@ func (e *Engine) Init(configJSON string) error {
 	}
 	_ = st.PruneExpiredPartials(7 * 24 * time.Hour)
 
+	if savedName, getErr := st.GetSetting("device_name"); getErr == nil && strings.TrimSpace(savedName) != "" {
+		cfg.DeviceName = strings.TrimSpace(savedName)
+	}
+	if savedDir, getErr := st.GetSetting("save_dir"); getErr == nil && strings.TrimSpace(savedDir) != "" {
+		cfg.SaveDir = strings.TrimSpace(savedDir)
+	}
+
 	e.mu.Lock()
 	if e.identity == nil {
 		id, err := transport.LoadOrCreateIdentity(st)
@@ -227,6 +236,7 @@ func (e *Engine) Init(configJSON string) error {
 		"device_id":   cfg.DeviceID,
 		"device_name": cfg.DeviceName,
 		"device_type": cfg.DeviceType,
+		"save_dir":    cfg.SaveDir,
 		"listen_port": cfg.ListenPort,
 		"fingerprint": id.Fingerprint,
 		"go_os":       runtime.GOOS,
@@ -305,6 +315,7 @@ func (e *Engine) Call(requestJSON string) string {
 				"pong":        true,
 				"device_id":   cfg.DeviceID,
 				"device_name": cfg.DeviceName,
+				"save_dir":    cfg.SaveDir,
 				"listen_port": cfg.ListenPort,
 				"fingerprint": fp,
 				"visibility":  vis,
@@ -622,6 +633,83 @@ func (e *Engine) Call(requestJSON string) string {
 			wh.SetEnabled(p.Value == "true")
 		}
 		return marshalResp(Response{OK: true, Result: map[string]any{"saved": true}})
+	case "set_device_name":
+		var p struct {
+			DeviceName string `json:"device_name"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid set_device_name params"})
+		}
+		name := strings.TrimSpace(p.DeviceName)
+		if name == "" {
+			return marshalResp(Response{OK: false, Error: "device_name cannot be empty"})
+		}
+		if len(name) > 64 {
+			name = name[:64]
+		}
+		if st != nil {
+			if err := st.SetSetting("device_name", name); err != nil {
+				return marshalResp(Response{OK: false, Error: err.Error()})
+			}
+		}
+		e.mu.Lock()
+		e.config.DeviceName = name
+		hasMulticast := e.multicast != nil
+		if e.multicast != nil {
+			e.multicast.Stop()
+			e.multicast = nil
+		}
+		e.mu.Unlock()
+		if te != nil {
+			te.SetDeviceName(name)
+		}
+		if pm != nil {
+			pm.SetDeviceName(name)
+		}
+		if hasMulticast && vis != VisibilityHidden {
+			svc := discovery.NewMulticastService(discovery.AnnouncePacket{
+				V:        1,
+				DeviceID: cfg.DeviceID,
+				Name:     name,
+				Type:     cfg.DeviceType,
+				Port:     cfg.ListenPort,
+			}, e)
+			if err := svc.Start(context.Background()); err == nil {
+				e.mu.Lock()
+				e.multicast = svc
+				e.mu.Unlock()
+			}
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"device_name": name}})
+	case "set_save_dir":
+		var p struct {
+			SaveDir string `json:"save_dir"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return marshalResp(Response{OK: false, Error: "invalid set_save_dir params"})
+		}
+		dir := strings.TrimSpace(p.SaveDir)
+		if dir == "" {
+			return marshalResp(Response{OK: false, Error: "save_dir cannot be empty"})
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return marshalResp(Response{OK: false, Error: fmt.Sprintf("create save_dir: %v", err)})
+		}
+		if st != nil {
+			if err := st.SetSetting("save_dir", dir); err != nil {
+				return marshalResp(Response{OK: false, Error: err.Error()})
+			}
+		}
+		e.mu.Lock()
+		e.config.SaveDir = dir
+		e.mu.Unlock()
+		if te != nil {
+			te.SetSaveDir(dir)
+		}
+		if wh != nil {
+			wh.SetSaveDir(dir)
+		}
+		return marshalResp(Response{OK: true, Result: map[string]any{"save_dir": dir}})
 	case "set_internet_mode":
 		var p struct {
 			Enabled bool `json:"enabled"`

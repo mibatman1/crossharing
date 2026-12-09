@@ -24,6 +24,7 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.deviceName,
     required this.saveDir,
+    this.defaultSaveDir = '',
     required this.discovery,
     required this.transfers,
     required this.pairing,
@@ -34,12 +35,15 @@ class AppShell extends StatefulWidget {
     this.trayActive = false,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.onDeviceNameChanged,
+    this.onSaveDirChanged,
     this.onAddManualPeer,
     this.coreError,
   });
 
   final String deviceName;
   final String saveDir;
+  final String defaultSaveDir;
   final DiscoveryRepository? discovery;
   final TransferRepository? transfers;
   final PairingRepository? pairing;
@@ -50,6 +54,8 @@ class AppShell extends StatefulWidget {
   final bool trayActive;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final ValueChanged<String>? onDeviceNameChanged;
+  final ValueChanged<String>? onSaveDirChanged;
   final AddManualPeerFn? onAddManualPeer;
   final String? coreError;
 
@@ -246,12 +252,15 @@ class _AppShellState extends State<AppShell> {
             deviceName: widget.deviceName,
             fingerprint: widget.pairing?.fingerprint ?? '',
             saveDir: widget.saveDir,
+            defaultSaveDir: widget.defaultSaveDir,
             discovery: discovery,
             security: widget.security,
             internet: widget.internet,
             trayActive: widget.trayActive,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,
+            onDeviceNameChanged: widget.onDeviceNameChanged,
+            onSaveDirChanged: widget.onSaveDirChanged,
           ),
         ];
 

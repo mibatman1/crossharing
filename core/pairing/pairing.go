@@ -113,6 +113,13 @@ type Manager struct {
 	session *CodeSession
 }
 
+// SetDeviceName updates the device name included in future pairing handshakes.
+func (m *Manager) SetDeviceName(name string) {
+	m.mu.Lock()
+	m.deviceName = name
+	m.mu.Unlock()
+}
+
 // NewManager creates a pairing Manager.
 func NewManager(
 	deviceID, deviceName, deviceType string,
@@ -551,10 +558,13 @@ func (m *Manager) SyncTrustToPeer(ctx context.Context, ip string, port int, expe
 }
 
 func (m *Manager) exchangeHello(ctrl *quic.Stream) (proto.Hello, error) {
+	m.mu.Lock()
+	name := m.deviceName
+	m.mu.Unlock()
 	if err := proto.WriteControl(ctrl, proto.MsgHello, proto.Hello{
 		ProtocolVersion: proto.ProtocolVersion,
 		DeviceID:        m.deviceID,
-		DeviceName:      m.deviceName,
+		DeviceName:      name,
 		DeviceType:      m.deviceType,
 	}); err != nil {
 		return proto.Hello{}, err

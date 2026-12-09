@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crosharing/core_bridge/core_client.dart';
 import 'package:crosharing/main.dart';
+import 'package:crosharing/ui/tabs/settings_tab.dart';
 
 class _FakeCore implements CoreClient {
   final _events = StreamController<Map<String, dynamic>>.broadcast();
@@ -79,7 +80,12 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('Dark'),
       200,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
     expect(find.text('Dark'), findsOneWidget);
 

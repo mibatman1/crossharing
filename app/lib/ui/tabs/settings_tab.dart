@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,23 +19,75 @@ class SettingsTab extends StatelessWidget {
     required this.deviceName,
     required this.fingerprint,
     required this.saveDir,
+    this.defaultSaveDir = '',
     required this.discovery,
     this.security,
     this.internet,
     this.trayActive = false,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.onDeviceNameChanged,
+    this.onSaveDirChanged,
   });
 
   final String deviceName;
   final String fingerprint;
   final String saveDir;
+  final String defaultSaveDir;
   final DiscoveryRepository discovery;
   final SecurityRepository? security;
   final InternetRepository? internet;
   final bool trayActive;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final ValueChanged<String>? onDeviceNameChanged;
+  final ValueChanged<String>? onSaveDirChanged;
+
+  Future<void> _editDeviceName(BuildContext context) async {
+    final controller = TextEditingController(text: deviceName);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename this device'),
+        content: SizedBox(
+          width: 340,
+          child: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 64,
+            decoration: const InputDecoration(
+              labelText: 'Device name',
+              hintText: 'e.g. Shivam MacBook',
+            ),
+            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (updated != null && updated.isNotEmpty) {
+      onDeviceNameChanged?.call(updated);
+    }
+  }
+
+  Future<void> _pickSaveDir(BuildContext context) async {
+    final picked = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Choose receive folder',
+    );
+    if (picked != null && picked.trim().isNotEmpty) {
+      onSaveDirChanged?.call(picked.trim());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +107,13 @@ class SettingsTab extends StatelessWidget {
                 icon: Icons.badge_outlined,
                 title: 'Device name',
                 subtitle: deviceName,
+                trailing: onDeviceNameChanged == null
+                    ? null
+                    : IconButton(
+                        tooltip: 'Rename device',
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        onPressed: () => _editDeviceName(context),
+                      ),
               ),
               const Divider(),
               _SettingRow(
@@ -88,13 +148,33 @@ class SettingsTab extends StatelessWidget {
                   onPressed: discovery.refreshLocalIps,
                 ),
               ),
-              if (saveDir.isNotEmpty) ...[
+              if (saveDir.isNotEmpty || onSaveDirChanged != null) ...[
                 const Divider(),
                 _SettingRow(
                   icon: Icons.folder_open_rounded,
                   title: 'Save folder',
-                  subtitle: saveDir,
+                  subtitle: saveDir.isEmpty ? 'Default Downloads/CroSharing' : saveDir,
                   monospaceSubtitle: true,
+                  trailing: onSaveDirChanged == null
+                      ? null
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (defaultSaveDir.isNotEmpty &&
+                                saveDir != defaultSaveDir)
+                              IconButton(
+                                tooltip: 'Reset to default folder',
+                                icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                                onPressed: () =>
+                                    onSaveDirChanged!(defaultSaveDir),
+                              ),
+                            IconButton(
+                              tooltip: 'Choose receive folder',
+                              icon: const Icon(Icons.drive_file_move_outlined, size: 18),
+                              onPressed: () => _pickSaveDir(context),
+                            ),
+                          ],
+                        ),
                 ),
               ],
             ],

@@ -19,7 +19,7 @@ class BonsoirDiscoveryProvider implements DiscoveryProvider {
   static const String serviceType = '_crosharing._udp';
 
   final String deviceId;
-  final String deviceName;
+  String deviceName;
   final String deviceType;
   final int port;
 
@@ -72,6 +72,32 @@ class BonsoirDiscoveryProvider implements DiscoveryProvider {
       // manual IP and multicast fallbacks remain active.
       _running = false;
     }
+  }
+
+  /// Updates the advertised mDNS device name by restarting the broadcast.
+  Future<void> updateDeviceName(String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty || trimmed == deviceName) return;
+    deviceName = trimmed;
+    if (!_running) return;
+    try {
+      await _broadcast?.stop();
+      final shortId = deviceId.length > 6 ? deviceId.substring(0, 6) : deviceId;
+      final service = BonsoirService(
+        name: '$deviceName ($shortId)',
+        type: serviceType,
+        port: port,
+        attributes: {
+          'v': '1',
+          'id': deviceId,
+          'name': deviceName,
+          'type': deviceType,
+        },
+      );
+      _broadcast = BonsoirBroadcast(service: service);
+      await _broadcast!.initialize();
+      await _broadcast!.start();
+    } catch (_) {}
   }
 
   void _onDiscoveryEvent(BonsoirDiscoveryEvent event) {

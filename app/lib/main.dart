@@ -36,6 +36,7 @@ class CroSharingApp extends StatefulWidget {
 class _CroSharingAppState extends State<CroSharingApp> {
   CoreClient? _core;
   GoDiscoveryProvider? _goProvider;
+  BonsoirDiscoveryProvider? _bonsoirProvider;
   DiscoveryRepository? _repository;
   TransferRepository? _transferRepository;
   PairingRepository? _pairingRepository;
@@ -46,8 +47,9 @@ class _CroSharingAppState extends State<CroSharingApp> {
   ShareInService? _shareInService;
   String? _coreError;
   String _saveDir = '';
+  String _defaultSaveDir = '';
   ThemeMode _themeMode = ThemeMode.system;
-  late final String _deviceName;
+  late String _deviceName;
 
   @override
   void initState() {
@@ -60,6 +62,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
     try {
       final saveDir = await _resolveSaveDir();
       final dataDir = await _resolveDataDir();
+      _defaultSaveDir = saveDir;
       _saveDir = saveDir;
       final core = widget.coreClient ?? CroSharingBridge();
       _core = core;
@@ -75,6 +78,20 @@ class _CroSharingAppState extends State<CroSharingApp> {
           });
         }
         return;
+      }
+
+      // Restore any custom device_name or save_dir persisted in SQLite.
+      final pingResp = core.call('ping');
+      final pingRes = pingResp['result'];
+      if (pingRes is Map) {
+        final savedName = pingRes['device_name'] as String?;
+        final savedDir = pingRes['save_dir'] as String?;
+        if (savedName != null && savedName.isNotEmpty) {
+          _deviceName = savedName;
+        }
+        if (savedDir != null && savedDir.isNotEmpty) {
+          _saveDir = savedDir;
+        }
       }
 
       final goProvider = GoDiscoveryProvider(core);
@@ -109,15 +126,15 @@ class _CroSharingAppState extends State<CroSharingApp> {
         final listenPort =
             (result is Map ? result['listen_port'] as num? : null)?.toInt() ??
                 47771;
-        providers.add(
-          BonsoirDiscoveryProvider(
-            deviceId: deviceId,
-            deviceName: _deviceName,
-            deviceType:
-                Platform.isIOS || Platform.isAndroid ? 'phone' : 'laptop',
-            port: listenPort,
-          ),
+        final bonsoir = BonsoirDiscoveryProvider(
+          deviceId: deviceId,
+          deviceName: _deviceName,
+          deviceType:
+              Platform.isIOS || Platform.isAndroid ? 'phone' : 'laptop',
+          port: listenPort,
         );
+        _bonsoirProvider = bonsoir;
+        providers.add(bonsoir);
       }
 
       final repo = DiscoveryRepository(core: core, providers: providers);
@@ -175,6 +192,31 @@ class _CroSharingAppState extends State<CroSharingApp> {
     return Platform.isIOS ? 'iPhone' : 'CroSharing Device';
   }
 
+  void _updateDeviceName(String newName) {
+    final core = _core;
+    if (core == null) return;
+    final resp = core.call('set_device_name', {'device_name': newName});
+    if (resp['ok'] == true && resp['result'] is Map) {
+      final updated = (resp['result'] as Map)['device_name'] as String?;
+      if (updated != null && updated.isNotEmpty) {
+        _bonsoirProvider?.updateDeviceName(updated);
+        if (mounted) setState(() => _deviceName = updated);
+      }
+    }
+  }
+
+  void _updateSaveDir(String newDir) {
+    final core = _core;
+    if (core == null) return;
+    final resp = core.call('set_save_dir', {'save_dir': newDir});
+    if (resp['ok'] == true && resp['result'] is Map) {
+      final updated = (resp['result'] as Map)['save_dir'] as String?;
+      if (updated != null && updated.isNotEmpty && mounted) {
+        setState(() => _saveDir = updated);
+      }
+    }
+  }
+
   @override
   void dispose() {
     _trayService?.dispose();
@@ -202,6 +244,7 @@ class _CroSharingAppState extends State<CroSharingApp> {
       home: AppShell(
         deviceName: _deviceName,
         saveDir: _saveDir,
+        defaultSaveDir: _defaultSaveDir,
         discovery: _repository,
         transfers: _transferRepository,
         pairing: _pairingRepository,
@@ -212,6 +255,8 @@ class _CroSharingAppState extends State<CroSharingApp> {
         trayActive: _trayService?.isActive ?? false,
         themeMode: _themeMode,
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
+        onDeviceNameChanged: _updateDeviceName,
+        onSaveDirChanged: _updateSaveDir,
         onAddManualPeer: _goProvider?.addManualPeer,
         coreError: _coreError,
       ),

@@ -80,6 +80,19 @@ func (s *Service) SetEnabled(enabled bool) {
 	s.enabled = enabled
 }
 
+// SetSaveDir updates where received wormhole files and folders are saved.
+func (s *Service) SetSaveDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saveDir = dir
+}
+
+func (s *Service) currentSaveDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveDir
+}
+
 // IsEnabled returns whether opt-in internet mode is currently enabled.
 func (s *Service) IsEnabled() bool {
 	s.mu.Lock()
@@ -305,14 +318,15 @@ func (s *Service) runReceive(ctx context.Context, cancel context.CancelFunc, id,
 }
 
 func (s *Service) saveIncomingFile(id string, msg *ww.IncomingMessage) (string, error) {
-	if err := os.MkdirAll(s.saveDir, 0o755); err != nil {
+	saveDir := s.currentSaveDir()
+	if err := os.MkdirAll(saveDir, 0o755); err != nil {
 		return "", err
 	}
 	safeName := proto.SanitizeFilename(msg.Name)
 	if safeName == "" {
 		safeName = "received-file"
 	}
-	dest := uniquePath(filepath.Join(s.saveDir, filepath.Base(safeName)))
+	dest := uniquePath(filepath.Join(saveDir, filepath.Base(safeName)))
 	out, err := os.Create(dest)
 	if err != nil {
 		return "", err
@@ -341,10 +355,11 @@ func (s *Service) saveIncomingFile(id string, msg *ww.IncomingMessage) (string, 
 }
 
 func (s *Service) saveIncomingDirectory(id string, msg *ww.IncomingMessage) (string, error) {
-	if err := os.MkdirAll(s.saveDir, 0o755); err != nil {
+	saveDir := s.currentSaveDir()
+	if err := os.MkdirAll(saveDir, 0o755); err != nil {
 		return "", err
 	}
-	tmpZip, err := os.CreateTemp(s.saveDir, ".crosharing-wh-*.zip")
+	tmpZip, err := os.CreateTemp(saveDir, ".crosharing-wh-*.zip")
 	if err != nil {
 		return "", err
 	}
@@ -379,7 +394,7 @@ func (s *Service) saveIncomingDirectory(id string, msg *ww.IncomingMessage) (str
 	if safeDirName == "" {
 		safeDirName = "received-folder"
 	}
-	destRoot := uniquePath(filepath.Join(s.saveDir, filepath.Base(safeDirName)))
+	destRoot := uniquePath(filepath.Join(saveDir, filepath.Base(safeDirName)))
 	if err := os.MkdirAll(destRoot, 0o755); err != nil {
 		return "", err
 	}

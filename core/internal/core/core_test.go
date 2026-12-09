@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -84,6 +85,22 @@ func TestInitCallShutdown(t *testing.T) {
 	mu.Unlock()
 	if !found {
 		t.Fatalf("expected peer_found event from add_manual_peer")
+	}
+
+	// Custom device name & save directory persistence.
+	if err := json.Unmarshal([]byte(eng.Call(`{"method":"set_device_name","params":{"device_name":"Studio Mac"}}`)), &resp); err != nil {
+		t.Fatalf("unmarshal set_device_name: %v", err)
+	}
+	if !resp.OK {
+		t.Fatalf("expected set_device_name OK, got: %s", resp.Error)
+	}
+	customDir := filepath.Join(t.TempDir(), "custom-recv")
+	saveReq, _ := json.Marshal(map[string]any{"method": "set_save_dir", "params": map[string]any{"save_dir": customDir}})
+	if err := json.Unmarshal([]byte(eng.Call(string(saveReq))), &resp); err != nil {
+		t.Fatalf("unmarshal set_save_dir: %v", err)
+	}
+	if !resp.OK {
+		t.Fatalf("expected set_save_dir OK, got: %s", resp.Error)
 	}
 
 	eng.Shutdown()
