@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,15 +13,17 @@ import (
 	"github.com/mibatman1/crossharing/core/store"
 	"github.com/mibatman1/crossharing/core/transport"
 	"github.com/quic-go/quic-go"
+	"github.com/zeebo/blake3"
 )
 
 type stripeSession struct {
-	ctx      context.Context
-	peerFP   string
-	fileInfo proto.FileInfo
-	outFile  *os.File
-	bm       *store.Bitmap
-	wg       sync.WaitGroup
+	ctx         context.Context
+	peerFP      string
+	fileInfo    proto.FileInfo
+	outFile     *os.File
+	bm          *store.Bitmap
+	blockHashes [][32]byte
+	wg          sync.WaitGroup
 
 	mu       sync.Mutex
 	onBytes  func(int64)
@@ -35,15 +38,30 @@ func newStripeSession(
 	bm *store.Bitmap,
 	stripes int,
 ) *stripeSession {
+	bs := fInfo.BlockSize
+	if bs == 0 {
+		bs = proto.DefaultBlockSize
+	}
+	nb := numBlocksForSize(fInfo.Size, bs)
 	s := &stripeSession{
-		ctx:      ctx,
-		peerFP:   peerFP,
-		fileInfo: fInfo,
-		outFile:  outFile,
-		bm:       bm,
+		ctx:         ctx,
+		peerFP:      peerFP,
+		fileInfo:    fInfo,
+		outFile:     outFile,
+		bm:          bm,
+		blockHashes: make([][32]byte, nb),
 	}
 	s.wg.Add(stripes)
 	return s
+}
+
+// rootHash returns the BLAKE3 hash over all per-block BLAKE3 digests (zero disk re-read).
+func (s *stripeSession) rootHash() string {
+	h := blake3.New()
+	for i := range s.blockHashes {
+		_, _ = h.Write(s.blockHashes[i][:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *stripeSession) setOnBytes(fn func(int64)) {
@@ -79,7 +97,7 @@ func (s *stripeSession) err() error {
 }
 
 // sendFileStriped sends a large file across `stripes` parallel QUIC connections
-// using 4 MiB block striping while computing the whole-file BLAKE3 hash concurrently.
+// using 4 MiB block striping and hashes each block inline in RAM (zero extra disk read).
 func (te *TransferEngine) sendFileStriped(
 	ctx context.Context,
 	addr string,
@@ -94,15 +112,7 @@ func (te *TransferEngine) sendFileStriped(
 		blockSize = int64(proto.DefaultBlockSize)
 	}
 	numBlocks := uint32(numBlocksForSize(entry.info.Size, uint32(blockSize)))
-
-	var hashDigest string
-	var hashErr error
-	var hashWg sync.WaitGroup
-	hashWg.Add(1)
-	go func() {
-		defer hashWg.Done()
-		hashDigest, hashErr = hashWholeFile(entry.path)
-	}()
+	blockHashes := make([][32]byte, numBlocks)
 
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
@@ -197,6 +207,7 @@ func (te *TransferEngine) sendFileStriped(
 					return
 				}
 				if n > 0 {
+					blockHashes[b] = blake3.Sum256(buf[:n])
 					if err := proto.WriteStripeBlockHeader(stream, b, uint32(n)); err != nil {
 						recordErr(err)
 						return
@@ -212,20 +223,20 @@ func (te *TransferEngine) sendFileStriped(
 				recordErr(err)
 				return
 			}
-			// Wait briefly for receiver to finish reading before closing connection.
+			// Wait for receiver to finish reading before closing connection.
 			<-sConn.Context().Done()
 		}(uint32(sIdx))
 	}
 
 	wg.Wait()
-	hashWg.Wait()
 	if firstErr != nil {
 		return "", firstErr
 	}
-	if hashErr != nil {
-		return "", hashErr
+	h := blake3.New()
+	for i := range blockHashes {
+		_, _ = h.Write(blockHashes[i][:])
 	}
-	return hashDigest, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (te *TransferEngine) handleIncomingStripe(
@@ -279,6 +290,11 @@ func (te *TransferEngine) handleIncomingStripe(
 			sess.fail(err)
 			return
 		}
+		if int(blkIdx) >= len(sess.blockHashes) {
+			sess.fail(fmt.Errorf("invalid stripe block index %d", blkIdx))
+			return
+		}
+		sess.blockHashes[blkIdx] = blake3.Sum256(buf[:dataLen])
 		off := int64(blkIdx) * blockSize
 		if _, err := sess.outFile.WriteAt(buf[:dataLen], off); err != nil {
 			sess.fail(err)

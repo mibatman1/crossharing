@@ -1067,6 +1067,7 @@ func (te *TransferEngine) handleIncomingConn(parent context.Context, conn *quic.
 			fail(err)
 			return
 		}
+		computedHashes.Store(offer.Files[0].FileID, sSess.rootHash())
 		_ = sSess.outFile.Close()
 	} else {
 		for i := 0; i < streamsNeeded; i++ {
