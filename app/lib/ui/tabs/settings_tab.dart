@@ -7,6 +7,7 @@ import '../../discovery/discovery_repository.dart';
 import '../../discovery/peer.dart';
 import '../../internet/internet_repository.dart';
 import '../../security/security_repository.dart';
+import '../widgets/changelog_sheet.dart';
 import '../widgets/section_header.dart';
 
 /// Clean settings tab: device identity & fingerprint, save folder,
@@ -303,13 +304,24 @@ class SettingsTab extends StatelessWidget {
         const SizedBox(height: 24),
         const SectionHeader(title: 'About'),
         const SizedBox(height: 10),
-        const Card(
+        Card(
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              _SettingRow(
+              const _SettingRow(
                 icon: Icons.info_outline_rounded,
-                title: 'CroSharing v1.0.0',
+                title: 'CroSharing v1.1.0-phase2',
                 subtitle: 'Protocol crosharing/1  •  MIT License  •  Local-only E2EE',
+              ),
+              const Divider(),
+              InkWell(
+                onTap: () => showChangelogSheet(context),
+                child: const _SettingRow(
+                  icon: Icons.history_edu_rounded,
+                  title: 'Changelog & release notes',
+                  subtitle: 'View features and fixes by version',
+                  trailing: Icon(Icons.chevron_right_rounded, size: 20),
+                ),
               ),
             ],
           ),
