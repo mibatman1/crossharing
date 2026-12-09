@@ -117,13 +117,21 @@ class SettingsTab extends StatelessWidget {
                   width: double.infinity,
                   child: SegmentedButton<VisibilityMode>(
                     showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
                     segments: VisibilityMode.values
                         .map(
                           (m) => ButtonSegment(
                             value: m,
                             label: Text(
                               m.label,
-                              style: const TextStyle(fontSize: 12),
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5),
                             ),
                           ),
                         )
@@ -240,21 +248,44 @@ class SettingsTab extends StatelessWidget {
                   width: double.infinity,
                   child: SegmentedButton<ThemeMode>(
                     showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
                     segments: const [
                       ButtonSegment(
                         value: ThemeMode.system,
                         icon: Icon(Icons.brightness_auto_rounded, size: 16),
-                        label: Text('System', style: TextStyle(fontSize: 12)),
+                        label: Text(
+                          'System',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
                       ButtonSegment(
                         value: ThemeMode.light,
                         icon: Icon(Icons.light_mode_outlined, size: 16),
-                        label: Text('Light', style: TextStyle(fontSize: 12)),
+                        label: Text(
+                          'Light',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
                       ButtonSegment(
                         value: ThemeMode.dark,
                         icon: Icon(Icons.dark_mode_outlined, size: 16),
-                        label: Text('Dark', style: TextStyle(fontSize: 12)),
+                        label: Text(
+                          'Dark',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
                     ],
                     selected: {themeMode},

@@ -82,28 +82,62 @@ class _DevicesTabState extends State<DevicesTab> {
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            SegmentedButton<_DevicesSection>(
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment(
-                  value: _DevicesSection.trusted,
-                  icon: const Icon(Icons.verified_user_outlined, size: 17),
-                  label: Text('Trusted (${repo.trusted.length})'),
-                ),
-                const ButtonSegment(
-                  value: _DevicesSection.qr,
-                  icon: Icon(Icons.qr_code_rounded, size: 17),
-                  label: Text('QR Pair'),
-                ),
-                const ButtonSegment(
-                  value: _DevicesSection.code,
-                  icon: Icon(Icons.pin_outlined, size: 17),
-                  label: Text('6-Digit Code'),
-                ),
-              ],
-              selected: {_section},
-              onSelectionChanged: (s) {
-                if (s.isNotEmpty) setState(() => _section = s.first);
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 420;
+                return SegmentedButton<_DevicesSection>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                  segments: [
+                    ButtonSegment(
+                      value: _DevicesSection.trusted,
+                      icon: compact
+                          ? null
+                          : const Icon(Icons.verified_user_outlined, size: 17),
+                      label: Text(
+                        'Trusted (${repo.trusted.length})',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: _DevicesSection.qr,
+                      icon: compact
+                          ? null
+                          : const Icon(Icons.qr_code_rounded, size: 17),
+                      label: const Text(
+                        'QR Pair',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: _DevicesSection.code,
+                      icon: compact
+                          ? null
+                          : const Icon(Icons.pin_outlined, size: 17),
+                      label: const Text(
+                        '6-Digit Code',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ],
+                  selected: {_section},
+                  onSelectionChanged: (s) {
+                    if (s.isNotEmpty) setState(() => _section = s.first);
+                  },
+                );
               },
             ),
             const SizedBox(height: 20),
