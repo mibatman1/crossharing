@@ -98,12 +98,14 @@ class _DevicesTabState extends State<DevicesTab> {
                       icon: compact
                           ? null
                           : const Icon(Icons.verified_user_outlined, size: 17),
-                      label: Text(
-                        'Trusted (${repo.trusted.length})',
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11.5),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Trusted (${repo.trusted.length})',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
                     ),
                     ButtonSegment(
@@ -111,12 +113,14 @@ class _DevicesTabState extends State<DevicesTab> {
                       icon: compact
                           ? null
                           : const Icon(Icons.qr_code_rounded, size: 17),
-                      label: const Text(
-                        'QR Pair',
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'QR Pair',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
                     ),
                     ButtonSegment(
@@ -124,12 +128,14 @@ class _DevicesTabState extends State<DevicesTab> {
                       icon: compact
                           ? null
                           : const Icon(Icons.pin_outlined, size: 17),
-                      label: const Text(
-                        '6-Digit Code',
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '6-Digit Code',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
                     ),
                   ],

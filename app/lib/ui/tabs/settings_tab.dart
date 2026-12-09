@@ -126,12 +126,14 @@ class SettingsTab extends StatelessWidget {
                         .map(
                           (m) => ButtonSegment(
                             value: m,
-                            label: Text(
-                              m.label,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                m.label,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
                           ),
                         )

@@ -495,12 +495,14 @@ class _StatusHeroCard extends StatelessWidget {
                         .map(
                           (mode) => ButtonSegment(
                             value: mode,
-                            label: Text(
-                              mode.label,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                mode.label,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
                           ),
                         )
