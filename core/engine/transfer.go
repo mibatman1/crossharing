@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	chunkBytes         = 64 * 1024 // 64 KiB read/write buffer
-	maxConcurrentFiles = 4         // Up to 4 unidirectional file streams at once
-	maxTextBytes       = 1 << 20   // 1 MiB cap for clipboard/text sharing
+	chunkBytes         = 512 * 1024 // 512 KiB read/write buffer
+	maxConcurrentFiles = 8          // Up to 8 unidirectional file streams at once
+	maxTextBytes       = 1 << 20    // 1 MiB cap for clipboard/text sharing
 )
 
 // EventSink receives transfer lifecycle events (Observer pattern).
@@ -355,10 +355,7 @@ func (te *TransferEngine) runSendItems(
 	connCtx, connCancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer connCancel()
 
-	conn, err := quic.DialAddr(connCtx, addr, te.identity.ClientTLSConfig(nil), &quic.Config{
-		MaxIdleTimeout:  30 * time.Second,
-		KeepAlivePeriod: 10 * time.Second,
-	})
+	conn, err := quic.DialAddr(connCtx, addr, te.identity.ClientTLSConfig(nil), transport.DefaultQUICConfig())
 	if err != nil {
 		fail(fmt.Errorf("connect %s: %w", addr, err))
 		return

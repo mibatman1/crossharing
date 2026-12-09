@@ -159,12 +159,22 @@ func PeerFingerprint(conn *quic.Conn) (string, error) {
 	return FingerprintFromCertDER(certs[0].Raw)
 }
 
+// DefaultQUICConfig returns high-throughput QUIC settings tuned for LAN / Wi-Fi 6 transfers.
+func DefaultQUICConfig() *quic.Config {
+	return &quic.Config{
+		MaxIdleTimeout:                 30 * time.Second,
+		KeepAlivePeriod:                10 * time.Second,
+		InitialStreamReceiveWindow:     4 * 1024 * 1024,  // 4 MiB
+		MaxStreamReceiveWindow:         32 * 1024 * 1024, // 32 MiB
+		InitialConnectionReceiveWindow: 8 * 1024 * 1024,  // 8 MiB
+		MaxConnectionReceiveWindow:     64 * 1024 * 1024, // 64 MiB
+		MaxIncomingUniStreams:          32,
+	}
+}
+
 // ListenQUIC binds the preferred port, or falls back to an OS-chosen free port.
 func ListenQUIC(preferredPort int, tlsCfg *tls.Config) (*quic.Listener, int, error) {
-	quicCfg := &quic.Config{
-		MaxIdleTimeout:  30 * time.Second,
-		KeepAlivePeriod: 10 * time.Second,
-	}
+	quicCfg := DefaultQUICConfig()
 	addr := fmt.Sprintf(":%d", preferredPort)
 	ln, err := quic.ListenAddr(addr, tlsCfg, quicCfg)
 	if err != nil {
